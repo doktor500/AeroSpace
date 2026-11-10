@@ -8,6 +8,9 @@ struct AeroSpaceApp: App {
     @StateObject var viewModel = TrayMenuModel.shared
     @StateObject var messageModel = MessageModel.shared
     @Environment(\.openWindow) var openWindow: OpenWindowAction
+    #if AEROSPACE_EMBEDDED
+        @NSApplicationDelegateAdaptor(EngineAppDelegate.self) var appDelegate
+    #endif
 
     init() {
         initAppBundle()

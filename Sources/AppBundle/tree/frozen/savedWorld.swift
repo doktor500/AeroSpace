@@ -47,6 +47,13 @@ extension Orientation: Codable {
     }
 
     extension SavedWorld {
+        /// Whether to write this world over the one on disk. Not while the screen is locked:
+        /// windows drop out of the workspaces then. Not without a window on any workspace either:
+        /// restoring it would put nothing back, and it would replace a world that could.
+        func isWorthSaving(screenIsLocked: Bool) -> Bool {
+            !screenIsLocked && !world.windowIds.isEmpty
+        }
+
         /// The saved world with only the windows `isAlive` keeps, or nil when none are left.
         /// A gone window must go from the trees too: restoring a tree stops at the first window it
         /// cannot find, which would leave every window after it where startup put it.
@@ -119,8 +126,8 @@ extension Orientation: Codable {
     @MainActor private var lastSavedWorld: SavedWorld? = nil
     @MainActor private var pendingCornerParkings: [UInt32: (pid: Int32, parking: SavedCornerParking)] = [:]
 
-    /// Writes the world when it changed since the last write. An empty world is not written: it is
-    /// what the lock screen looks like, and the windows come back once the screen is unlocked.
+    /// Writes the world when it changed since the last write and is worth keeping (see
+    /// `SavedWorld.isWorthSaving`).
     @MainActor func saveWorldIfChanged() {
         let windows = MacWindow.allWindows
         if windows.isEmpty { return }
@@ -136,7 +143,7 @@ extension Orientation: Codable {
             owners: Dictionary(windows.map { ($0.windowId, $0.macApp.pid) }, uniquingKeysWith: { a, _ in a }),
             cornerParkings: Dictionary(windows.compactMap { w in w.cornerParking.map { (w.windowId, $0) } }, uniquingKeysWith: { a, _ in a }),
         )
-        if saved == lastSavedWorld { return }
+        if saved == lastSavedWorld || !saved.isWorthSaving(screenIsLocked: screenIsLocked()) { return }
         do {
             let encoder = JSONEncoder()
             encoder.outputFormatting = .sortedKeys
@@ -157,8 +164,14 @@ extension Orientation: Codable {
             eprint("Could not read the saved window layout at \(savedWorldUrl.path)")
             return nil
         }
-        guard saved.bootTime == bootTime() else { return nil }
-        guard let alive = saved.keeping({ _, pid in kill(pid, 0) == 0 }) else { return nil }
+        guard saved.bootTime == bootTime() else {
+            eprint("The saved window layout is from an earlier boot; not restoring it")
+            return nil
+        }
+        guard let alive = saved.keeping({ _, pid in kill(pid, 0) == 0 }) else {
+            eprint("No window in the saved window layout is still open; nothing to restore")
+            return nil
+        }
         loadClosedWindowsCache(alive.world)
         pendingCornerParkings = [:]
         for (id, parking) in alive.cornerParkings {
@@ -173,6 +186,12 @@ extension Orientation: Codable {
     @MainActor func takeSavedCornerParking(windowId: UInt32, pid: Int32) -> SavedCornerParking? {
         guard let pending = pendingCornerParkings.removeValue(forKey: windowId), pending.pid == pid else { return nil }
         return pending.parking
+    }
+
+    private func screenIsLocked() -> Bool {
+        if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == lockScreenAppBundleId { return true }
+        let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+        return session?["CGSSessionScreenIsLocked"] as? Bool == true
     }
 
     private func bootTime() -> Int {

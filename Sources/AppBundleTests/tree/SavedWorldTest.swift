@@ -51,6 +51,24 @@
         func testNothingLeftWhenEveryAppIsGone() {
             XCTAssertNil(savedWorld().keeping { _, _ in false })
         }
+
+        func testAWorldWithWindowsIsWorthSaving() {
+            XCTAssertTrue(savedWorld().isWorthSaving(screenIsLocked: false))
+        }
+
+        /// While the screen is locked windows drop out of the workspaces, and a world written then
+        /// would leave the next engine nothing to restore.
+        func testNotWorthSavingWhileTheScreenIsLocked() {
+            XCTAssertFalse(savedWorld().isWorthSaving(screenIsLocked: true))
+        }
+
+        /// Windows of running apps (popups, say) but none in any workspace: restoring it puts
+        /// nothing back, and it would replace a world that could.
+        func testNotWorthSavingWithNoWindowOnAWorkspace() {
+            var saved = savedWorld()
+            saved.world = FrozenWorld(workspaces: saved.world.workspaces, monitors: [], windowIds: [])
+            XCTAssertFalse(saved.isWorthSaving(screenIsLocked: false))
+        }
     }
 
     extension FrozenTreeNode {
