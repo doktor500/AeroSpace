@@ -204,11 +204,26 @@ private func layoutWorkspaces() async throws {
     }
     for workspace in Workspace.all where !workspace.isVisible {
         let corner = monitorToOptimalHideCorner[workspace.workspaceMonitor.rect.topLeftCorner] ?? .bottomRightCorner
+        #if AEROSPACE_EMBEDDED
+            let sizes = try await workspace.parkedSizes()
+        #endif
         for window in workspace.allLeafWindowsRecursive {
-            try await (window as! MacWindow).hideInCorner(corner) // todo as!
+            #if AEROSPACE_EMBEDDED
+                try await (window as! MacWindow).hideInCorner(corner, size: sizes[window.windowId])
+            #else
+                try await (window as! MacWindow).hideInCorner(corner) // todo as!
+            #endif
         }
     }
 }
+
+#if AEROSPACE_EMBEDDED
+    /// One layout pass on its own, for the neighbours of a window the mouse resizes.
+    @MainActor
+    func layoutWorkspacesNow() async throws {
+        try await layoutWorkspaces()
+    }
+#endif
 
 @MainActor
 private func normalizeContainers() {

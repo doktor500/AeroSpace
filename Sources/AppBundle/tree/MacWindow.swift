@@ -4,6 +4,12 @@ import Common
 final class MacWindow: Window {
     let macApp: MacApp
     private var prevUnhiddenProportionalPositionInsideWorkspaceRect: CGPoint?
+    #if AEROSPACE_EMBEDDED
+        /// The size the window should have while parked in a corner (see `parkedSizes`), and when
+        /// it was first asked for. Nil once the window is on screen again.
+        private var parkedSize: CGSize?
+        private var parkedSizeSince: CFTimeInterval = 0
+    #endif
 
     @MainActor
     private init(_ id: UInt32, _ actor: MacApp, lastFloatingSize: CGSize?, parent: NonLeafTreeNodeObject, adaptiveWeight: CGFloat, index: Int) {
@@ -126,8 +132,31 @@ final class MacWindow: Window {
 
     // todo it's part of the window layout and should be moved to layoutRecursive.swift
     @MainActor
-    func hideInCorner(_ corner: OptimalHideCorner) async throws {
+    func hideInCorner(_ corner: OptimalHideCorner, size wanted: CGSize? = nil) async throws {
         guard let nodeMonitor else { return }
+        #if AEROSPACE_EMBEDDED
+            // The size the window has on its workspace, when it does not have it yet. Checked on
+            // every refresh, not just set once: a set is a job on the app's thread that a later
+            // one cancels part way, and the first step, the size while the window is still on
+            // screen, is cut at the screen's edge (Finder moved from the right half kept 897 of
+            // 1790 points). Every set carries the size until the window has it, so the last job
+            // does. Only for `parkedSizeRetryTime`, for an app that will not take the size.
+            var size: CGSize? = nil
+            if let wanted {
+                let now = CACurrentMediaTime()
+                if wanted != parkedSize {
+                    parkedSize = wanted
+                    parkedSizeSince = now
+                }
+                if now - parkedSizeSince < Self.parkedSizeRetryTime, let actual = try await getAxSize(.cancellable),
+                   abs(actual.width - wanted.width) > 1 || abs(actual.height - wanted.height) > 1
+                {
+                    size = wanted
+                }
+            }
+        #else
+            let size: CGSize? = nil
+        #endif
         // Don't accidentally override prevUnhiddenEmulationPosition in case of subsequent `hideInCorner` calls
         if !isHiddenInCorner {
             guard let windowRect = try await getAxRect(.cancellable) else { return }
@@ -146,7 +175,8 @@ final class MacWindow: Window {
         let p: CGPoint
         switch corner {
             case .bottomLeftCorner:
-                guard let s = try await getAxSize(.cancellable) else { fallthrough }
+                let s: CGSize? = if let size { size } else { try await getAxSize(.cancellable) }
+                guard let s else { fallthrough }
                 // Zoom will jump off if you do one pixel offset https://github.com/nikitabobko/AeroSpace/issues/527
                 // todo this ad hoc won't be necessary once I implement optimization suggested by Zalim
                 let onePixelOffset = macApp.appId == .zoom ? .zero : CGPoint(x: 1, y: -1)
@@ -157,7 +187,7 @@ final class MacWindow: Window {
                 let onePixelOffset = macApp.appId == .zoom ? .zero : CGPoint(x: 1, y: 1)
                 p = nodeMonitor.visibleRect.bottomRightCorner - onePixelOffset
         }
-        setAxFrame(p, nil)
+        setAxFrame(p, size)
     }
 
     @MainActor
@@ -186,7 +216,15 @@ final class MacWindow: Window {
         }
 
         self.prevUnhiddenProportionalPositionInsideWorkspaceRect = nil
+        #if AEROSPACE_EMBEDDED
+            parkedSize = nil
+        #endif
     }
+
+    #if AEROSPACE_EMBEDDED
+        /// How long a parked window is sized again while it does not have its size.
+        private static let parkedSizeRetryTime: CFTimeInterval = 2
+    #endif
 
     override var isHiddenInCorner: Bool {
         prevUnhiddenProportionalPositionInsideWorkspaceRect != nil

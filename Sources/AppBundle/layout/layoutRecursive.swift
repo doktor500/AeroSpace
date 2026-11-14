@@ -12,6 +12,32 @@ extension Workspace {
     }
 }
 
+#if AEROSPACE_EMBEDDED
+    extension Workspace {
+        /// The size each tiling window of this workspace gets once the workspace is on screen,
+        /// by window id. A window moved here from another workspace keeps its old size while
+        /// the workspace is away; parked at this size instead, it is pictured as it will look
+        /// (Space Cube's cube faces) and only has to move when the workspace comes on screen.
+        /// Floating and fullscreen windows are left out. Sets no frame and no layout rect.
+        @MainActor
+        func parkedSizes() async throws -> [UInt32: CGSize] {
+            if isEffectivelyEmpty { return [:] }
+            let rect = workspaceMonitor.visibleRectPaddedByOuterGaps
+            let sizes = ParkedSizes()
+            var context = LayoutContext(self)
+            context.parked = sizes
+            // As `layoutWorkspace`, height less one.
+            try await rootTilingContainer.layoutRecursive(rect.topLeftCorner, width: rect.width, height: rect.height - 1, virtual: rect, context)
+            return sizes.byWindow
+        }
+    }
+
+    /// Where `parkedSizes` collects the sizes as the layout walks the tree.
+    private final class ParkedSizes {
+        var byWindow: [UInt32: CGSize] = [:]
+    }
+#endif
+
 extension TreeNode {
     @MainActor
     fileprivate func layoutRecursive(_ point: CGPoint, width: CGFloat, height: CGFloat, virtual: Rect, _ context: LayoutContext) async throws {
@@ -29,6 +55,12 @@ extension TreeNode {
                     try await window.layoutFloatingWindow(context)
                 }
             case .window(let window):
+                #if AEROSPACE_EMBEDDED
+                    if let parked = context.parked {
+                        if !window.isFullscreen { parked.byWindow[window.windowId] = CGSize(width: width, height: height) }
+                        return
+                    }
+                #endif
                 if window.windowId != currentlyManipulatedWithMouseWindowId {
                     lastAppliedLayoutVirtualRect = virtual
                     if window.isFullscreen && window == context.workspace.rootTilingContainer.mostRecentWindowRecursive {
@@ -41,8 +73,15 @@ extension TreeNode {
                     }
                 }
             case .tilingContainer(let container):
-                lastAppliedLayoutPhysicalRect = physicalRect
-                lastAppliedLayoutVirtualRect = virtual
+                #if AEROSPACE_EMBEDDED
+                    let parked = context.parked != nil
+                #else
+                    let parked = false
+                #endif
+                if !parked {
+                    lastAppliedLayoutPhysicalRect = physicalRect
+                    lastAppliedLayoutVirtualRect = virtual
+                }
                 switch container.layout {
                     case .tiles:
                         try await container.layoutTiles(point, width: width, height: height, virtual: virtual, context)
@@ -59,6 +98,10 @@ extension TreeNode {
 private struct LayoutContext {
     let workspace: Workspace
     let resolvedGaps: ResolvedGaps
+    #if AEROSPACE_EMBEDDED
+        /// Set by `parkedSizes`: the windows' sizes are collected here, nothing is laid out.
+        var parked: ParkedSizes?
+    #endif
 
     @MainActor
     init(_ workspace: Workspace) {

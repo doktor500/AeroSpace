@@ -9,6 +9,11 @@ func movedObs(_: AXObserver, ax: AXUIElement, notif: CFString, _: UnsafeMutableR
     let notif = notif as String
     Task.startUnstructured { @MainActor in
         guard let token: RunSessionGuard = .isServerEnabled else { return }
+        #if AEROSPACE_EMBEDDED
+            // Resized by its left or top edge, a window moves as well: its neighbours follow
+            // the resize (`MouseResizeFollow`), and the window is not taken to be dragged.
+            if let windowId, MouseResizeFollow.isResizing(windowId) { return }
+        #endif
         guard let windowId, let window = Window.get(byId: windowId), try await isManipulatedWithMouse(window) else {
             scheduleCancellableCompleteRefreshSession(.ax(notif))
             return

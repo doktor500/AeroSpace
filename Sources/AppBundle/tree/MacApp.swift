@@ -17,6 +17,10 @@ final class MacApp: AbstractApp {
     private var thread: Thread?
     private var setFrameJobs: [UInt32: RunLoopJob] = [:]
     @MainActor private static var focusJob: RunLoopJob? = nil
+    #if AEROSPACE_EMBEDDED
+        /// Sets a window's place and size in one step, where the app can be asked to.
+        private let scripted: ScriptedBounds
+    #endif
 
     /*conforms*/ var name: String? { nsApp.localizedName }
     /*conforms*/ var execPath: String? { nsApp.executableURL?.path }
@@ -41,6 +45,9 @@ final class MacApp: AbstractApp {
         assert(!axSubscriptions.isEmpty)
         self.appAxSubscriptions = .init(axSubscriptions)
         self.thread = thread
+        #if AEROSPACE_EMBEDDED
+            self.scripted = ScriptedBounds(nsApp)
+        #endif
     }
 
     @MainActor
@@ -159,26 +166,57 @@ final class MacApp: AbstractApp {
     #if AEROSPACE_EMBEDDED
         private var stepJob: RunLoopJob?
 
-        /// One step of the motions of this app's windows (`WindowMotion`): each window's size and
-        /// position, nothing more, all in one go, so windows of the same app keep pace with each
+        /// One step of the motions of this app's windows (`WindowMotion`): each window's place and
+        /// size, nothing more, all in one go, so windows of the same app keep pace with each
         /// other on the app's one thread. A step the app has not got to yet makes way for this one.
+        ///
+        /// A window that changes both place and size is set in one step where its app can be
+        /// asked to (`ScriptedBounds`). Where it cannot, in two calls, the place before the size:
+        /// most apps then show the place a picture or two before the size, and the edge that
+        /// should stay where it is stands a step out of place for that moment. The size first is
+        /// worse (about every other picture, filmed), and no timing of the two prevents it.
         func setAxFramesStep(_ steps: [MotionStep], log: Bool) {
             stepJob?.cancel()
             let due = CACurrentMediaTime()
-            stepJob = thread?.runInLoopAsync(job: RunLoopJob(.cancellable)) { [axApp, windows] job in
-                try? disableAnimations(app: axApp.threadGuarded, job) {
+            // Windows that only change size or only change place first: an app shows those a
+            // little later than a window set in one step, and the two then show together more
+            // often, which is what keeps the gap between two windows of one app.
+            let steps = steps.filter { $0.topLeft == nil || $0.size == nil } + steps.filter { $0.topLeft != nil && $0.size != nil }
+            stepJob = thread?.runInLoopAsync(job: RunLoopJob(.cancellable)) { [axApp, windows, pid, scripted] job in
+                let started = CACurrentMediaTime()
+                var calls = ""
+                let done: ()? = try? disableAnimations(app: axApp.threadGuarded, job) {
                     for step in steps {
                         guard let window = windows.threadGuarded[step.windowId] else { continue }
-                        window.ax.set(Ax.sizeAttr, step.size)
-                        window.ax.set(Ax.topLeftCornerAttr, step.topLeft)
+                        let before = CACurrentMediaTime()
+                        if let topLeft = step.topLeft, let size = step.size {
+                            let asked = scripted.set(step.windowId, to: CGRect(origin: topLeft, size: size)) {
+                                guard let place = window.ax.get(Ax.topLeftCornerAttr), let size = window.ax.get(Ax.sizeAttr) else { return nil }
+                                return CGRect(origin: place, size: size)
+                            }
+                            if asked {
+                                if log { calls += " window \(step.windowId) step \(step.number) bounds \(Int(((CACurrentMediaTime() - before) * 1000).rounded())) ms" }
+                                continue
+                            }
+                        }
+                        if let topLeft = step.topLeft { window.ax.set(Ax.topLeftCornerAttr, topLeft) }
+                        let between = CACurrentMediaTime()
+                        if let size = step.size { window.ax.set(Ax.sizeAttr, size) }
+                        if log {
+                            let place = Int(((between - before) * 1000).rounded()), size = Int(((CACurrentMediaTime() - between) * 1000).rounded())
+                            calls += " window \(step.windowId) step \(step.number) place \(place) size \(size) ms"
+                        }
                     }
                 }
+                guard done != nil else { return }
+                let took = CACurrentMediaTime() - due
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { WindowMotion.stepDone(pid, took: took) }
+                }
                 if log {
-                    let took = (CACurrentMediaTime() - due) * 1000
-                    for step in steps {
-                        let line = String(format: "motion: window %u step %d took %.0f ms from due to done\n", step.windowId, step.number, took)
-                        FileHandle.standardError.write(Data(line.utf8))
-                    }
+                    let waited = Int(((started - due) * 1000).rounded())
+                    let line = "motion: app \(pid) waited \(waited) ms, done after \(Int((took * 1000).rounded())) ms:\(calls)\n"
+                    FileHandle.standardError.write(Data(line.utf8))
                 }
             }
         }
@@ -433,8 +471,9 @@ extension [UInt32: AxWindow] {
     /// Where one window goes in one step of its motion (`WindowMotion`).
     struct MotionStep: Sendable {
         let windowId: UInt32
-        let topLeft: CGPoint
-        let size: CGSize
+        /// Nil for a window that keeps its place, or its size, all the way.
+        let topLeft: CGPoint?
+        let size: CGSize?
         let number: Int
     }
 #endif
