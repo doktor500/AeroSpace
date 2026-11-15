@@ -34,6 +34,12 @@
     /// has grown into it, and the desktop shows there meanwhile (filmed on 15 Nov 2026: for
     /// about 150 ms of a motion of 280).
     ///
+    /// A new window may not go as small as its tile (a password manager that is 784 points
+    /// wide at the least, in a third of the screen). Its app says so at every step (`has`), and
+    /// the windows are laid out again with room for it at once, while the others still wait:
+    /// they make room once. Found only when all are at rest (`LeastSizes`), they made room
+    /// twice, for the tile it was meant to have and then for the one it fits in.
+    ///
     /// Not every change moves: nothing moves while a mouse button is down (the windows follow
     /// the pointer), at startup, from a window's parking place in a corner (the host turns a
     /// cube for that) or when a small new window arrives or has just gone again (popups some
@@ -145,6 +151,8 @@
             /// spared that half of every step.
             var movesOrigin: Bool
             var movesSize: Bool
+            /// A new window, on its way to its first place.
+            let comes: Bool
             /// The frame of the last step.
             var sent: Rect
             /// The frames sent, newest last, each with the time of its tick: the one that shows
@@ -152,8 +160,9 @@
             var trail: [(at: CFTimeInterval, frame: Rect)] = []
             var steps = 0
 
-            init(window: MacWindow, from: Rect, to: Rect, at: CFTimeInterval, shape: Shape, leastSpeed: Double) {
+            init(window: MacWindow, from: Rect, to: Rect, at: CFTimeInterval, shape: Shape, leastSpeed: Double, comes: Bool) {
                 self.window = window
+                self.comes = comes
                 stages = Array(repeating: from.numbers, count: shape.lagCount)
                 place = from.numbers
                 self.to = to
@@ -215,6 +224,13 @@
                 guard share >= 0 else { return place + step }
                 let taken = max(share, least / far)
                 return taken >= 1 ? target : place + rest * taken
+            }
+
+            /// Whether the window's app is asked what size it has after the next step
+            /// (`WindowMotion.has`): a new window that still has to get smaller, which it may
+            /// not do. One that only grows is spared the question.
+            var asksBack: Bool {
+                comes && (to.width < place[2] - 1 || to.height < place[3] - 1)
             }
 
             /// Within half a point of the place.
@@ -294,10 +310,31 @@
         /// Until when the passes are of windows making room: one opened or closed just now.
         private static var roomUntil: CFTimeInterval = 0
         private static var waiting: Wait?
+        /// What each new window on its way keeps for a size while it is asked for less.
+        private static var kept: [UInt32: KeptSize] = [:]
+        /// When a new window was found not to go as small as its tile, until the pass that
+        /// lays the windows out with room for it has come: the others wait for that pass too.
+        private static var roomAskedAt: CFTimeInterval?
+        /// The longest they wait for it.
+        private static let layoutPatience: CFTimeInterval = 0.25
+        private static var passBeganAt: CFTimeInterval = 0
+        private static var laying = false
+        private static var layAgain = false
+        /// When a window was last sent somewhere it was not: its app shows it there a moment later.
+        private(set) static var lastSentAt: CFTimeInterval = 0
+
+        /// Whether any window is on its way, or about to set off.
+        static var isUnderWay: Bool { collecting || !motions.isEmpty || !pendingTargets.isEmpty || waiting != nil }
+
+        /// Where the layout last put the window, if it is not on its way anywhere else.
+        static func restingPlace(of id: UInt32) -> Rect? {
+            motions[id] == nil && pendingTargets[id] == nil ? lastTargets[id] : nil
+        }
 
         static func begin() {
             collecting = true
             held = []
+            passBeganAt = CACurrentMediaTime()
         }
 
         /// Keeps the frame for the end of the pass. False when no pass is collecting: set it now.
@@ -313,6 +350,9 @@
         /// Sets the frames that are no change at once, and starts the rest on their way.
         static func finish() {
             collecting = false
+            defer { LeastSizes.checkSoon() }
+            // The pass that has room for the new window that would not go as small as its tile.
+            if let asked = roomAskedAt, passBeganAt >= asked { roomAskedAt = nil }
             let batch = held
             held = []
             let now = CACurrentMediaTime()
@@ -361,6 +401,7 @@
                     steps[window.macApp.pid, default: (window.macApp, [])].steps.append(step)
                 }
                 for (_, group) in steps { group.app.setAxFramesStep(group.steps, log: logging) }
+                if !steps.isEmpty { lastSentAt = now }
                 return
             }
             // A new window makes this a pass of windows making room, as one that closed did.
@@ -466,7 +507,10 @@
                     kept.append(mover.item)
                     continue
                 }
-                motions[id] = Motion(window: mover.window, from: mover.from, to: mover.item.target, at: now, shape: shape, leastSpeed: leastSpeed)
+                motions[id] = Motion(
+                    window: mover.window, from: mover.from, to: mover.item.target, at: now, shape: shape, leastSpeed: leastSpeed,
+                    comes: mover.item.isNew,
+                )
                 lastTargets[id] = mover.item.target
                 moving += 1
             }
@@ -496,7 +540,9 @@
                 if motion.hasArrived {
                     // The last step, whole, in the same job as the app's other windows.
                     motions.removeValue(forKey: id)
-                    let last = MotionStep(windowId: id, topLeft: motion.to.topLeftCorner, size: motion.to.size, number: motion.steps + 1)
+                    let last = MotionStep(
+                        windowId: id, topLeft: motion.to.topLeftCorner, size: motion.to.size, number: motion.steps + 1, asksBack: motion.asksBack,
+                    )
                     steps[app.pid, default: AppStep(app: app)].add(last, from: motion.sent, to: motion.to, changed: true)
                     if logging { log("window \(id): arrived after \(motion.steps) steps") }
                     continue
@@ -508,6 +554,7 @@
                     topLeft: motion.movesOrigin ? frame.topLeftCorner : nil,
                     size: motion.movesSize ? frame.size : nil,
                     number: motion.steps + 1,
+                    asksBack: motion.asksBack,
                 )
                 // A window with nothing new still goes with the others of its app: the job
                 // takes the place of the one before, which may not have been done yet.
@@ -521,11 +568,13 @@
                 motions[id] = motion
             }
             for (_, group) in steps where group.changed {
+                lastSentAt = now
                 let ordered = group.trailingFirst
                 group.app.setAxFramesStep(ordered ?? group.steps, inOrder: ordered != nil, log: logging)
             }
             letTheOthersGo(shown)
-            if motions.isEmpty {
+            // Windows that still wait are set off from here, so the steps go on for them.
+            if motions.isEmpty, waiting == nil {
                 pacer?.stop()
                 pacer = nil
             }
@@ -535,9 +584,13 @@
         /// nearly in its place, or it is there, or no longer on its way.
         private static func letTheOthersGo(_ shown: [UInt32: Rect]) {
             guard let wait = waiting else { return }
+            // The new window will not go as small as its tile: the others set off once the
+            // windows are laid out with room for it, to where they stay.
+            if let asked = roomAskedAt, CACurrentMediaTime() - asked < layoutPatience { return }
             let there = wait.comers.allSatisfy { id in
                 guard let motion = motions[id] else { return true }
-                return (shown[id] ?? motion.sent).isWithin(nearlyThere, of: motion.to)
+                // One that will not go as small as its tile comes to rest larger than it.
+                return (shown[id] ?? motion.sent).isWithin(nearlyThere, of: motion.to.grown(to: motion.window.leastSize))
             }
             guard there else { return }
             waiting = nil
@@ -583,7 +636,7 @@
         }
 
         /// Where the window server has each window now: what the screen shows.
-        private static func framesOnScreen(of ids: [UInt32]) -> [UInt32: Rect] {
+        static func framesOnScreen(of ids: [UInt32]) -> [UInt32: Rect] {
             // The list is asked for by window numbers in place of pointers.
             var pointers: [UnsafeRawPointer?] = unsafe ids.map { unsafe UnsafeRawPointer(bitPattern: UInt($0)) }
             guard let array = unsafe CFArrayCreate(kCFAllocatorDefault, &pointers, pointers.count, nil),
@@ -604,10 +657,48 @@
             callTimes[pid] = callTimes[pid].map { $0 + (took - $0) * 0.2 } ?? took
         }
 
+        /// A new window on its way has the size `has` right after a step asked it for `asked`.
+        /// One that keeps a size while it is asked for less will not go smaller (`KeptSize`):
+        /// the windows are laid out again with room for it, now, while the others wait for it.
+        static func has(_ windowId: UInt32, asked: CGSize, has: CGSize) {
+            guard let motion = motions[windowId], motion.comes else {
+                kept.removeValue(forKey: windowId)
+                return
+            }
+            let keeps = kept[windowId, default: KeptSize()].kept(asked: asked, has: has, at: CACurrentMediaTime())
+            guard motion.window.noteKept(keeps) else { return }
+            if logging {
+                log("window \(windowId): keeps \(Int(has.width))x\(Int(has.height)), asked for \(Int(asked.width))x\(Int(asked.height)): laid out again")
+            }
+            layOutAgain()
+        }
+
+        /// One layout pass now, and one more after it for whatever came meanwhile. A refresh
+        /// would bring a pass too, but only once the windows rest: every step of a motion makes
+        /// its app tell that the window moved, which starts the refresh under way anew (a pass
+        /// asked for that way came 655 ms later, filmed on 15 Nov 2026).
+        private static func layOutAgain() {
+            guard TrayMenuModel.shared.isEnabled else { return }
+            roomAskedAt = CACurrentMediaTime()
+            if laying {
+                layAgain = true
+                return
+            }
+            laying = true
+            Task.startUnstructured { @MainActor in
+                defer { laying = false }
+                repeat {
+                    layAgain = false
+                    try? await layoutWorkspacesNow()
+                } while layAgain
+            }
+        }
+
         /// A direct frame set (parking the window, a mouse move): whatever motion it had ends.
         static func cancel(_ windowId: UInt32) {
             motions.removeValue(forKey: windowId)
             pendingTargets.removeValue(forKey: windowId)
+            kept.removeValue(forKey: windowId)
         }
 
         /// The window is gone: the others fill in.
@@ -632,6 +723,8 @@
         static func cancelAll() {
             motions = [:]
             pendingTargets = [:]
+            kept = [:]
+            roomAskedAt = nil
             waiting = nil
             pacer?.stop()
             pacer = nil
@@ -642,11 +735,13 @@
             motions.removeValue(forKey: id)
             pendingTargets.removeValue(forKey: id)
             lastTargets[id] = item.target
+            lastSentAt = CACurrentMediaTime()
             MacWindow.allWindowsMap[id]?.macApp.setAxFrame(id, item.target.topLeftCorner, item.target.size)
         }
 
-        private static func log(_ message: String) {
-            FileHandle.standardError.write(Data("motion: \(message)\n".utf8))
+        /// A line in the engine's log, with the time in seconds since the Mac started.
+        static func log(_ message: String) {
+            FileHandle.standardError.write(Data("motion: \(String(format: "%.3f", CACurrentMediaTime())) \(message)\n".utf8))
         }
     }
 

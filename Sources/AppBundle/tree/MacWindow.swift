@@ -41,6 +41,10 @@ final class MacWindow: Window {
         allWindowsMap[windowId] = window
         #if AEROSPACE_EMBEDDED
             if let parking = takeSavedCornerParking(windowId: windowId, pid: macApp.pid) { window.restoreCornerParking(parking) }
+            if let size = takeSavedLeastSize(windowId: windowId, pid: macApp.pid) {
+                window.leastSize = size
+                if WindowMotion.logging { WindowMotion.log("window \(windowId): cannot be smaller than \(Int(size.width))x\(Int(size.height)), as saved") }
+            }
         #endif
 
         try await debugWindowsIfRecording(window, .cancellable)

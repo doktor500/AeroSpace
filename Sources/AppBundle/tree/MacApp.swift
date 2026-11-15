@@ -188,10 +188,19 @@ final class MacApp: AbstractApp {
             stepJob = thread?.runInLoopAsync(job: RunLoopJob(.cancellable)) { [axApp, windows, pid, scripted] job in
                 let started = CACurrentMediaTime()
                 var calls = ""
+                // The size each window that is asked back has after its step, beside the one asked for.
+                var sizes: [(id: UInt32, asked: CGSize, has: CGSize)] = []
                 let done: ()? = try? disableAnimations(app: axApp.threadGuarded, job) {
                     for step in steps {
                         guard let window = windows.threadGuarded[step.windowId] else { continue }
                         let before = CACurrentMediaTime()
+                        defer {
+                            // An app sets the size it is asked for, or the nearest it lets the
+                            // window have, before it answers: what it has now is what it keeps.
+                            if step.asksBack, let asked = step.size, let has = window.ax.get(Ax.sizeAttr) {
+                                sizes.append((step.windowId, asked, has))
+                            }
+                        }
                         if let topLeft = step.topLeft, let size = step.size {
                             let asked = scripted.set(step.windowId, to: CGRect(origin: topLeft, size: size)) {
                                 guard let place = window.ax.get(Ax.topLeftCornerAttr), let size = window.ax.get(Ax.sizeAttr) else { return nil }
@@ -213,8 +222,12 @@ final class MacApp: AbstractApp {
                 }
                 guard done != nil else { return }
                 let took = CACurrentMediaTime() - due
+                let told = sizes
                 DispatchQueue.main.async {
-                    MainActor.assumeIsolated { WindowMotion.stepDone(pid, took: took) }
+                    MainActor.assumeIsolated {
+                        WindowMotion.stepDone(pid, took: took)
+                        for size in told { WindowMotion.has(size.id, asked: size.asked, has: size.has) }
+                    }
                 }
                 if log {
                     let waited = Int(((started - due) * 1000).rounded())
@@ -478,6 +491,9 @@ extension [UInt32: AxWindow] {
         let topLeft: CGPoint?
         let size: CGSize?
         let number: Int
+        /// Whether the size the window has right after the step is told to `WindowMotion.has`:
+        /// a new window that will not go as small as its tile is found out on its way there.
+        var asksBack = false
     }
 #endif
 

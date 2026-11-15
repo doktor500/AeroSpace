@@ -12,6 +12,9 @@ open class Window: TreeNode, Hashable {
         /// Set when the window leaves the tiles to float: the next layout pass puts it in the
         /// middle of its screen (`FloatingPlacement`).
         var centersOnNextLayout = false
+        /// The size the window has been seen not to go under, each way; zero where nothing is
+        /// known. The layout gives it a tile it fits in (`LeastSizes`).
+        var leastSize = CGSize.zero
     #endif
 
     @MainActor

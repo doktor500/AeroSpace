@@ -28,6 +28,7 @@
                 ),
                 owners: [1: 10, 2: 20, 3: 20, 4: 40],
                 cornerParkings: [4: SavedCornerParking(position: CGPoint(x: 0.25, y: 0.5), floatingSize: CGSize(width: 300, height: 200))],
+                leastSizes: [1: CGSize(width: 720, height: 0), 2: CGSize(width: 483, height: 0)],
             )
         }
 
@@ -46,6 +47,18 @@
             XCTAssertEqual(kept.world.workspaces[0].rootTilingNode.children.map(\.windowIds), [[1]])
             XCTAssertEqual(kept.world.workspaces[1].floatingWindows.map(\.id), [4])
             XCTAssertEqual(kept.cornerParkings.keys.sorted(), [4])
+            XCTAssertEqual(kept.leastSizes, [1: CGSize(width: 720, height: 0)])
+        }
+
+        /// A world saved by a build that knew nothing of least sizes still puts its windows back.
+        func testReadsAWorldSavedWithoutLeastSizes() throws {
+            var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(savedWorld())) as? [String: Any])
+            XCTAssertNotNil(json.removeValue(forKey: "leastSizes"))
+
+            let read = try JSONDecoder().decode(SavedWorld.self, from: JSONSerialization.data(withJSONObject: json))
+
+            XCTAssertNil(read.leastSizes)
+            XCTAssertEqual(read.world.windowIds, [1, 2, 3, 4])
         }
 
         func testNothingLeftWhenEveryAppIsGone() {

@@ -39,6 +39,9 @@ extension Orientation: Codable {
         /// Window id to the pid of the app that owned it.
         var owners: [UInt32: Int32]
         var cornerParkings: [UInt32: SavedCornerParking]
+        /// The size each window was seen not to go under (`Window.leastSize`), so a later engine
+        /// need not see it again. Missing from a world an earlier build saved.
+        var leastSizes: [UInt32: CGSize]? = nil
     }
 
     struct SavedCornerParking: Codable, Equatable {
@@ -65,6 +68,7 @@ extension Orientation: Codable {
             var result = self
             result.owners = alive
             result.cornerParkings = cornerParkings.filter { ids.contains($0.key) }
+            result.leastSizes = leastSizes?.filter { ids.contains($0.key) }
             result.world = FrozenWorld(
                 workspaces: world.workspaces.map { $0.keeping(ids) },
                 monitors: world.monitors,
@@ -125,6 +129,7 @@ extension Orientation: Codable {
 
     @MainActor private var lastSavedWorld: SavedWorld? = nil
     @MainActor private var pendingCornerParkings: [UInt32: (pid: Int32, parking: SavedCornerParking)] = [:]
+    @MainActor private var pendingLeastSizes: [UInt32: (pid: Int32, size: CGSize)] = [:]
 
     /// Writes the world when it changed since the last write and is worth keeping (see
     /// `SavedWorld.isWorthSaving`).
@@ -142,6 +147,7 @@ extension Orientation: Codable {
             ),
             owners: Dictionary(windows.map { ($0.windowId, $0.macApp.pid) }, uniquingKeysWith: { a, _ in a }),
             cornerParkings: Dictionary(windows.compactMap { w in w.cornerParking.map { (w.windowId, $0) } }, uniquingKeysWith: { a, _ in a }),
+            leastSizes: Dictionary(windows.filter { $0.leastSize != .zero }.map { ($0.windowId, $0.leastSize) }, uniquingKeysWith: { a, _ in a }),
         )
         if saved == lastSavedWorld || !saved.isWorthSaving(screenIsLocked: screenIsLocked()) { return }
         do {
@@ -177,6 +183,10 @@ extension Orientation: Codable {
         for (id, parking) in alive.cornerParkings {
             if let pid = alive.owners[id] { pendingCornerParkings[id] = (pid, parking) }
         }
+        pendingLeastSizes = [:]
+        for (id, size) in alive.leastSizes ?? [:] {
+            if let pid = alive.owners[id] { pendingLeastSizes[id] = (pid, size) }
+        }
         lastSavedWorld = alive
         eprint("Restoring \(alive.world.windowIds.count) windows to their workspaces")
         return alive.focusedWorkspace
@@ -186,6 +196,12 @@ extension Orientation: Codable {
     @MainActor func takeSavedCornerParking(windowId: UInt32, pid: Int32) -> SavedCornerParking? {
         guard let pending = pendingCornerParkings.removeValue(forKey: windowId), pending.pid == pid else { return nil }
         return pending.parking
+    }
+
+    /// The least size a window detected again was seen to have, once, if the same app still owns it.
+    @MainActor func takeSavedLeastSize(windowId: UInt32, pid: Int32) -> CGSize? {
+        guard let pending = pendingLeastSizes.removeValue(forKey: windowId), pending.pid == pid else { return nil }
+        return pending.size
     }
 
     private func screenIsLocked() -> Bool {

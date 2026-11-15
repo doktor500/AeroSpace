@@ -169,9 +169,26 @@ extension TilingContainer {
             .div(children.count) else { return }
 
         let lastIndex = children.indices.last
-        for (i, child) in children.enumerated() {
-            child.setWeight(orientation, child.getWeight(orientation) + delta)
+        #if AEROSPACE_EMBEDDED
+            // The weights are the tiles as they are wished. A window that cannot be as small as
+            // its tile gets the room it needs from the others, for as long as that is so
+            // (`fittedSizes`): the weights stay.
+            for child in children { child.setWeight(orientation, child.getWeight(orientation) + delta) }
             let rawGap = context.resolvedGaps.inner.get(orientation).toDouble()
+            let least = children.enumerated().map { i, child -> CGFloat in
+                let length = child.leastLength(along: orientation, gaps: context.resolvedGaps)
+                return length > 0 ? length + rawGap - (i == 0 ? rawGap / 2 : 0) - (i == lastIndex ? rawGap / 2 : 0) : 0
+            }
+            let sizes = fittedSizes(children.map { $0.getWeight(orientation) }, least: least)
+        #endif
+        for (i, child) in children.enumerated() {
+            #if AEROSPACE_EMBEDDED
+                let size = sizes[i]
+            #else
+                child.setWeight(orientation, child.getWeight(orientation) + delta)
+                let size = child.getWeight(orientation)
+                let rawGap = context.resolvedGaps.inner.get(orientation).toDouble()
+            #endif
             // Gaps. Consider 4 cases:
             // 1. Multiple children. Layout first child
             // 2. Multiple children. Layout last child
@@ -180,18 +197,18 @@ extension TilingContainer {
             let gap = rawGap - (i == 0 ? rawGap / 2 : 0) - (i == lastIndex ? rawGap / 2 : 0)
             try await child.layoutRecursive(
                 i == 0 ? point : point.addingOffset(orientation, rawGap / 2),
-                width: orientation == .h ? child.hWeight - gap : width,
-                height: orientation == .v ? child.vWeight - gap : height,
+                width: orientation == .h ? size - gap : width,
+                height: orientation == .v ? size - gap : height,
                 virtual: Rect(
                     topLeftX: virtualPoint.x,
                     topLeftY: virtualPoint.y,
-                    width: orientation == .h ? child.hWeight : width,
-                    height: orientation == .v ? child.vWeight : height,
+                    width: orientation == .h ? size : width,
+                    height: orientation == .v ? size : height,
                 ),
                 context,
             )
-            virtualPoint = orientation == .h ? virtualPoint.addingXOffset(child.hWeight) : virtualPoint.addingYOffset(child.vWeight)
-            point = orientation == .h ? point.addingXOffset(child.hWeight) : point.addingYOffset(child.vWeight)
+            virtualPoint = orientation == .h ? virtualPoint.addingXOffset(size) : virtualPoint.addingYOffset(size)
+            point = orientation == .h ? point.addingXOffset(size) : point.addingYOffset(size)
         }
     }
 

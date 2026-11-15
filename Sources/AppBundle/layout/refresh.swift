@@ -218,7 +218,8 @@ private func layoutWorkspaces() async throws {
 }
 
 #if AEROSPACE_EMBEDDED
-    /// One layout pass on its own, for the neighbours of a window the mouse resizes.
+    /// One layout pass on its own: for the neighbours of a window the mouse resizes, and for
+    /// a new window found not to go as small as its tile (`WindowMotion.has`).
     @MainActor
     func layoutWorkspacesNow() async throws {
         try await layoutWorkspaces()
