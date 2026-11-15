@@ -24,6 +24,16 @@
     /// points, and each app is sent where its windows will be by the time it shows them: how
     /// long that takes is read off the window server at every step (`measureLeads`).
     ///
+    /// The windows making room for one that opens, and filling in after one that closes, go
+    /// another way (`Shape.room`): quick off the mark and slowing all the way, as a spring
+    /// without bounce does. It is the way the panes of a terminal slide when one is split or
+    /// closed, at a slower pace.
+    ///
+    /// A window that opens goes first, and the others wait where they are until it all but
+    /// covers its place (`Wait`). Setting off together, they are out of its place before it
+    /// has grown into it, and the desktop shows there meanwhile (filmed on 15 Nov 2026: for
+    /// about 150 ms of a motion of 280).
+    ///
     /// Not every change moves: nothing moves while a mouse button is down (the windows follow
     /// the pointer), at startup, from a window's parking place in a corner (the host turns a
     /// cube for that) or when a small new window arrives or has just gone again (popups some
@@ -41,6 +51,20 @@
             let set = UserDefaults.standard.double(forKey: "motionDuration")
             return set > 0 ? set : 0.3
         }
+        /// The response of the spring the windows make room and fill in on, in seconds. At 0.5
+        /// a window is half way after 135 ms and within a hundredth of its way after 530 ms.
+        /// Rex's panes, whose spring this is, were filmed at 0.2 (half way after 55 ms, there
+        /// after 210 ms), which is quick for whole windows.
+        /// `defaults write dev.kenfos.space-cube.engine roomResponse -float 0.3` sets another.
+        static var roomResponse: CFTimeInterval {
+            let set = UserDefaults.standard.double(forKey: "roomResponse")
+            return set > 0 ? set : 0.5
+        }
+        /// How long after a window opened or closed a pass is one of windows making room.
+        private static let roomTime: CFTimeInterval = 0.5
+        /// How near its place each edge of a new window has to be for the others to set off,
+        /// in points. They take a moment to gather speed, in which it closes the rest.
+        private static let nearlyThere: CGFloat = 20
         /// DEBUG: `defaults write dev.kenfos.space-cube.engine motionLog -bool true` logs each pass
         /// and each step to the engine's log.
         static let logging = UserDefaults.standard.bool(forKey: "motionLog")
@@ -81,6 +105,27 @@
             let isNew: Bool
         }
 
+        /// The way a window takes to its place: through how many lags, of how long each.
+        private struct Shape {
+            let lagCount: Int
+            let lag: CFTimeInterval
+
+            /// For a layout or resize key: gathers speed gently, slows gently.
+            @MainActor static var keys: Shape { Shape(lagCount: WindowMotion.lagCount, lag: duration / settling) }
+            /// For windows making room or filling in: two lags in a row are a spring without
+            /// bounce, of `roomResponse`.
+            @MainActor static var room: Shape { Shape(lagCount: 2, lag: roomResponse / (2 * .pi)) }
+        }
+
+        /// The windows that make room for new ones, kept where they are until those are nearly
+        /// in their places. Their frames stay in `pendingTargets` meanwhile.
+        private struct Wait {
+            /// The new windows on their way.
+            var comers: Set<UInt32>
+            var items: [Held]
+            let shape: Shape
+        }
+
         private struct Motion {
             let window: MacWindow
             /// The frame (x, y, width, height) through each lag in turn: the first follows
@@ -107,25 +152,26 @@
             var trail: [(at: CFTimeInterval, frame: Rect)] = []
             var steps = 0
 
-            init(window: MacWindow, from: Rect, to: Rect, at: CFTimeInterval, lag: CFTimeInterval, leastSpeed: Double, lagCount: Int) {
+            init(window: MacWindow, from: Rect, to: Rect, at: CFTimeInterval, shape: Shape, leastSpeed: Double) {
                 self.window = window
-                stages = Array(repeating: from.numbers, count: lagCount)
+                stages = Array(repeating: from.numbers, count: shape.lagCount)
                 place = from.numbers
                 self.to = to
                 self.at = at
-                self.lag = lag
+                self.lag = shape.lag
                 self.leastSpeed = leastSpeed
                 movesOrigin = !from.hasOrigin(of: to)
                 movesSize = !from.hasSize(of: to)
                 sent = from
             }
 
-            /// Somewhere else to go, from where the window is and at the speed it has.
-            mutating func retarget(_ target: Rect, lag: CFTimeInterval) {
+            /// Somewhere else to go, from where the window is and at the speed it has. It keeps
+            /// the lags it has, and takes as long over them as the new way would over its own.
+            mutating func retarget(_ target: Rect, shape: Shape) {
                 movesOrigin = movesOrigin || !to.hasOrigin(of: target)
                 movesSize = movesSize || !to.hasSize(of: target)
                 to = target
-                self.lag = lag
+                lag = shape.lag * Double(shape.lagCount) / Double(stages.count)
             }
 
             mutating func advance(to now: CFTimeInterval) {
@@ -190,6 +236,41 @@
             }
         }
 
+        /// One step of the windows of one app.
+        private struct AppStep {
+            let app: MacApp
+            var steps: [MotionStep] = []
+            var changed = false
+            /// Where each window's middle is after the step, and how far all of them go in it.
+            private var middles: [CGPoint] = []
+            private var travel = CGPoint.zero
+
+            init(app: MacApp) { self.app = app }
+
+            mutating func add(_ step: MotionStep, from: Rect, to: Rect, changed: Bool) {
+                steps.append(step)
+                middles.append(to.center)
+                travel = travel + (to.center - from.center)
+                if changed { self.changed = true }
+            }
+
+            /// The steps with the window that comes last on the way first, when the windows
+            /// travel one way. An app is given its windows one after the other and shows them
+            /// a picture or three apart. Two side by side that both go left: with the right
+            /// one set first they lie over each other for that moment, which is not seen, and
+            /// with the left one first the desktop shows between them (filmed with three Finder
+            /// windows on 15 Nov 2026: a strip 75 to 134 points wide in 6 of 20 pictures).
+            /// Nil for a window on its own, and when they go no way in common.
+            var trailingFirst: [MotionStep]? {
+                guard steps.count > 1 else { return nil }
+                let across = abs(travel.x) >= abs(travel.y)
+                let way = across ? travel.x : travel.y
+                guard abs(way) >= 1 else { return nil }
+                let along = middles.map { across ? $0.x : $0.y }
+                return zip(steps, along).sorted { way > 0 ? $0.1 < $1.1 : $0.1 > $1.1 }.map(\.0)
+            }
+        }
+
         private static var collecting = false
         private static var held: [Held] = []
         /// Where each window was last sent: the same frame again is set at once.
@@ -210,6 +291,9 @@
         /// When each small new window (a popup, a panel) arrived, for a few seconds: the layout
         /// snapping back once it is gone again is as instant as its arrival was.
         private static var smallArrivals: [UInt32: CFTimeInterval] = [:]
+        /// Until when the passes are of windows making room: one opened or closed just now.
+        private static var roomUntil: CFTimeInterval = 0
+        private static var waiting: Wait?
 
         static func begin() {
             collecting = true
@@ -239,6 +323,8 @@
                 if let motion = motions[id], motion.to.isClose(to: item.target) { continue }  // on its way there
                 if let pending = pendingTargets[id], pending.isClose(to: item.target) { continue }
                 if motions[id] == nil, let last = lastTargets[id], last.isClose(to: item.target) {
+                    // Back where it is: it no longer waits to go anywhere else (`Wait`).
+                    pendingTargets.removeValue(forKey: id)
                     MacWindow.allWindowsMap[id]?.macApp.setAxFrame(id, item.target.topLeftCorner, item.target.size)
                     continue
                 }
@@ -277,11 +363,13 @@
                 for (_, group) in steps { group.app.setAxFramesStep(group.steps, log: logging) }
                 return
             }
+            // A new window makes this a pass of windows making room, as one that closed did.
+            if changed.contains(where: \.isNew) { roomUntil = now + roomTime }
+            let shape: Shape = now < roomUntil ? .room : .keys
             // A window on its way goes on from where it is: no stop, and nothing to read.
             let travelling = changed.filter { motions[$0.windowId] != nil }
-            let lag = duration / settling
             for item in travelling {
-                motions[item.windowId]?.retarget(item.target, lag: lag)
+                motions[item.windowId]?.retarget(item.target, shape: shape)
                 pendingTargets.removeValue(forKey: item.windowId)
                 lastTargets[item.windowId] = item.target
             }
@@ -292,23 +380,33 @@
             // Where the windows are now is read on their apps' threads: not under the layout
             // pass, which a later refresh may cancel.
             Task.startUnstructured { @MainActor in
-                await start(resting, with: travelling)
+                await start(resting, with: travelling, shape: shape)
             }
         }
 
         /// Starts the motions of `items`, from where their windows are now. `travelling` are
-        /// the windows of the same pass that were on their way already.
-        private static func start(_ items: [Held], with travelling: [Held]) async {
-            // All the apps at once: each read waits on its app's thread.
-            let reads = items.map { item in
+        /// the windows of the same pass that were on their way already. `afterComers`: these
+        /// are the windows that waited for new ones, which are in their places now.
+        private static func start(_ items: [Held], with travelling: [Held], shape: Shape, afterComers: Bool = false) async {
+            // A window the screen shows where it was last put is at rest there: nothing to ask
+            // its app, which may be slow to answer just now (it is opening or closing a window).
+            let shown = framesOnScreen(of: items.map(\.windowId))
+            var frames: [UInt32: Rect] = [:]
+            for item in items {
+                if let last = lastTargets[item.windowId], let frame = shown[item.windowId], frame.isClose(to: last) {
+                    frames[item.windowId] = last
+                }
+            }
+            // The others are asked, all the apps at once: each read waits on its app's thread.
+            let asked = items.filter { frames[$0.windowId] == nil }
+            let reads = asked.map { item in
                 let id = item.windowId
                 return Task { @MainActor () -> Rect? in
                     guard let window = MacWindow.allWindowsMap[id] else { return nil }
                     return try? await window.getAxRect(.cancellable)
                 }
             }
-            var frames: [UInt32: Rect] = [:]
-            for (item, read) in zip(items, reads) {
+            for (item, read) in zip(asked, reads) {
                 if let frame = await read.value { frames[item.windowId] = frame }
             }
             // A pass that came meanwhile may have sent a window somewhere else, or it is gone.
@@ -341,8 +439,7 @@
             // sent any later would show after a fast app's window has left.
             let leads = current.compactMap { MacWindow.allWindowsMap[$0.windowId]?.macApp.pid }.map { lead(of: $0) }
             let now = CACurrentMediaTime() + (leads.max() ?? 0)
-            let lag = duration / settling
-            var moving = 0
+            var movers: [(item: Held, window: MacWindow, from: Rect)] = []
             for item in current {
                 let id = item.windowId
                 guard let window = MacWindow.allWindowsMap[id] else { continue }
@@ -353,11 +450,35 @@
                     set(item)
                     continue
                 }
-                motions[id] = Motion(window: window, from: from, to: item.target, at: now, lag: lag, leastSpeed: leastSpeed, lagCount: lagCount)
-                lastTargets[id] = item.target
+                movers.append((item, window, from))
+            }
+            // New windows first. The others wait until those are nearly in their places, and so
+            // do the ones a later pass sends off while a new window is still on its way.
+            var comers = Set(movers.filter(\.item.isNew).map(\.item.windowId))
+            if let waiting { comers.formUnion(waiting.comers.filter { motions[$0] != nil }) }
+            let othersWait = !afterComers && !comers.isEmpty
+            var moving = 0
+            var kept: [Held] = []
+            for mover in movers {
+                let id = mover.item.windowId
+                if othersWait, !mover.item.isNew {
+                    pendingTargets[id] = mover.item.target
+                    kept.append(mover.item)
+                    continue
+                }
+                motions[id] = Motion(window: mover.window, from: mover.from, to: mover.item.target, at: now, shape: shape, leastSpeed: leastSpeed)
+                lastTargets[id] = mover.item.target
                 moving += 1
             }
-            if logging { log("pass: \(moving) of \(current.count) on their way, \(Int(duration * 1000)) ms") }
+            if othersWait {
+                let ids = Set(kept.map(\.windowId))
+                let all = (waiting?.items.filter { !ids.contains($0.windowId) } ?? []) + kept
+                waiting = all.isEmpty ? nil : Wait(comers: comers, items: all, shape: shape)
+            }
+            if logging {
+                let wait = kept.isEmpty ? "" : ", \(kept.count) wait for the new one"
+                log("pass: \(moving) of \(current.count) on their way, \(shape.lagCount) lags of \(Int(shape.lag * 1000)) ms\(wait)")
+            }
             if moving > 0, pacer == nil {
                 pacer = MotionPacer(interval: frameInterval, phase: stepPhase) { tick() }
             }
@@ -365,10 +486,10 @@
 
         private static func tick() {
             let now = CACurrentMediaTime()
-            measureLeads(at: now)
+            let shown = measureLeads(at: now)
             // One job per app and step: an app's windows share one thread, and each on its own
             // would leave the others' steps waiting until they are dropped.
-            var steps: [pid_t: (app: MacApp, steps: [MotionStep], changed: Bool)] = [:]
+            var steps: [pid_t: AppStep] = [:]
             for (id, var motion) in motions {
                 motion.advance(to: now)
                 let app = motion.window.macApp
@@ -376,8 +497,7 @@
                     // The last step, whole, in the same job as the app's other windows.
                     motions.removeValue(forKey: id)
                     let last = MotionStep(windowId: id, topLeft: motion.to.topLeftCorner, size: motion.to.size, number: motion.steps + 1)
-                    steps[app.pid, default: (app, [], false)].steps.append(last)
-                    steps[app.pid]?.changed = true
+                    steps[app.pid, default: AppStep(app: app)].add(last, from: motion.sent, to: motion.to, changed: true)
                     if logging { log("window \(id): arrived after \(motion.steps) steps") }
                     continue
                 }
@@ -389,6 +509,9 @@
                     size: motion.movesSize ? frame.size : nil,
                     number: motion.steps + 1,
                 )
+                // A window with nothing new still goes with the others of its app: the job
+                // takes the place of the one before, which may not have been done yet.
+                steps[app.pid, default: AppStep(app: app)].add(step, from: motion.sent, to: frame, changed: changed)
                 if changed {
                     motion.steps += 1
                     motion.sent = frame
@@ -396,17 +519,31 @@
                     if motion.trail.count > trailLength { motion.trail.removeFirst() }
                 }
                 motions[id] = motion
-                // A window with nothing new still goes with the others of its app: the job
-                // takes the place of the one before, which may not have been done yet.
-                steps[app.pid, default: (app, [], false)].steps.append(step)
-                if changed { steps[app.pid]?.changed = true }
             }
             for (_, group) in steps where group.changed {
-                group.app.setAxFramesStep(group.steps, log: logging)
+                let ordered = group.trailingFirst
+                group.app.setAxFramesStep(ordered ?? group.steps, inOrder: ordered != nil, log: logging)
             }
+            letTheOthersGo(shown)
             if motions.isEmpty {
                 pacer?.stop()
                 pacer = nil
+            }
+        }
+
+        /// Sets the windows that waited for new ones off, once the screen shows each of those
+        /// nearly in its place, or it is there, or no longer on its way.
+        private static func letTheOthersGo(_ shown: [UInt32: Rect]) {
+            guard let wait = waiting else { return }
+            let there = wait.comers.allSatisfy { id in
+                guard let motion = motions[id] else { return true }
+                return (shown[id] ?? motion.sent).isWithin(nearlyThere, of: motion.to)
+            }
+            guard there else { return }
+            waiting = nil
+            if logging { log("the new window is nearly there: \(wait.items.count) set off after it") }
+            Task.startUnstructured { @MainActor in
+                await start(wait.items, with: [], shape: wait.shape, afterComers: true)
             }
         }
 
@@ -418,8 +555,9 @@
         /// Takes each app's lead from the window server: of the frames sent to a window, the
         /// one the screen shows now tells how old its picture is. The time an app's calls take
         /// says little about it: a slow app answers at once and draws the frame two or three
-        /// pictures later.
-        private static func measureLeads(at now: CFTimeInterval) {
+        /// pictures later. Returns where the screen shows each window on its way.
+        @discardableResult
+        private static func measureLeads(at now: CFTimeInterval) -> [UInt32: Rect] {
             let shown = framesOnScreen(of: Array(motions.keys))
             var ages: [pid_t: (sum: CFTimeInterval, count: Double)] = [:]
             for (id, motion) in motions {
@@ -431,6 +569,7 @@
                 let age = min(found.sum / found.count, longestLead)
                 leads[pid] = leads[pid].map { $0 + (age - $0) * 0.1 } ?? age
             }
+            return shown
         }
 
         /// A pacer in time with the screen, as the motions have.
@@ -471,16 +610,29 @@
             pendingTargets.removeValue(forKey: windowId)
         }
 
-        /// The window is gone.
+        /// The window is gone: the others fill in.
         static func forget(_ windowId: UInt32) {
             cancel(windowId)
-            lastTargets.removeValue(forKey: windowId)
+            // The next passes are of windows filling in.
+            if lastTargets.removeValue(forKey: windowId) != nil { roomUntil = CACurrentMediaTime() + roomTime }
+            // A new window gone before the others made room for it: they stay where they are.
+            if var wait = waiting, wait.comers.remove(windowId) != nil {
+                if wait.comers.isEmpty {
+                    for item in wait.items where pendingTargets[item.windowId]?.isClose(to: item.target) == true {
+                        pendingTargets.removeValue(forKey: item.windowId)
+                    }
+                    waiting = nil
+                } else {
+                    waiting = wait
+                }
+            }
         }
 
         /// The engine is stopping: the windows are put back at once.
         static func cancelAll() {
             motions = [:]
             pendingTargets = [:]
+            waiting = nil
             pacer?.stop()
             pacer = nil
         }
@@ -583,6 +735,12 @@
         fileprivate func isClose(to other: Rect) -> Bool {
             abs(topLeftX - other.topLeftX) < 1 && abs(topLeftY - other.topLeftY) < 1
                 && abs(width - other.width) < 1 && abs(height - other.height) < 1
+        }
+
+        /// Whether each edge is within `points` of the same edge of `other`.
+        fileprivate func isWithin(_ points: CGFloat, of other: Rect) -> Bool {
+            abs(minX - other.minX) <= points && abs(minY - other.minY) <= points
+                && abs(maxX - other.maxX) <= points && abs(maxY - other.maxY) <= points
         }
 
         /// Whether more than a sliver of the frame is on `monitor`. AeroSpace parks the windows

@@ -175,13 +175,16 @@ final class MacApp: AbstractApp {
         /// most apps then show the place a picture or two before the size, and the edge that
         /// should stay where it is stands a step out of place for that moment. The size first is
         /// worse (about every other picture, filmed), and no timing of the two prevents it.
-        func setAxFramesStep(_ steps: [MotionStep], log: Bool) {
+        ///
+        /// `inOrder`: the steps are set in the order given (`WindowMotion` puts them so that
+        /// no gap opens between two windows going the same way).
+        func setAxFramesStep(_ steps: [MotionStep], inOrder: Bool = false, log: Bool) {
             stepJob?.cancel()
             let due = CACurrentMediaTime()
             // Windows that only change size or only change place first: an app shows those a
             // little later than a window set in one step, and the two then show together more
             // often, which is what keeps the gap between two windows of one app.
-            let steps = steps.filter { $0.topLeft == nil || $0.size == nil } + steps.filter { $0.topLeft != nil && $0.size != nil }
+            let steps = inOrder ? steps : steps.filter { $0.topLeft == nil || $0.size == nil } + steps.filter { $0.topLeft != nil && $0.size != nil }
             stepJob = thread?.runInLoopAsync(job: RunLoopJob(.cancellable)) { [axApp, windows, pid, scripted] job in
                 let started = CACurrentMediaTime()
                 var calls = ""
