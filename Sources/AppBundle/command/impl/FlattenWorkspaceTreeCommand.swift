@@ -9,9 +9,13 @@ struct FlattenWorkspaceTreeCommand: Command {
         guard let target = args.resolveTargetOrReportError(env, io) else { return .fail }
         let workspace = target.workspace
         let windows = workspace.rootTilingContainer.allLeafWindowsRecursive
+        // Binding marks each window the most recent in turn: put back the one it was, or an
+        // accordion lays out the last window as the one in front.
+        let mostRecent = workspace.rootTilingContainer.mostRecentWindowRecursive
         for window in windows {
             window.bind(to: workspace.rootTilingContainer, adaptiveWeight: 1, index: INDEX_BIND_LAST)
         }
+        mostRecent?.markAsMostRecentChild()
         return .succ
     }
 }
