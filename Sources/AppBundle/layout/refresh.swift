@@ -156,6 +156,32 @@ enum OptimalHideCorner {
     case bottomLeftCorner, bottomRightCorner
 }
 
+/// The corner of `rect`, a monitor among `rects`, to park windows in: the one where they reach
+/// no other monitor (`optimal`). And the other bottom corner when that reaches none either
+/// (`apart`, see `ParkedApart`), nil otherwise.
+func hideCorners(of rect: Rect, among rects: [Rect]) -> (optimal: OptimalHideCorner, apart: OptimalHideCorner?) {
+    let xOff = rect.width * 0.1
+    let yOff = rect.height * 0.1
+    // brc = bottomRightCorner
+    let brc1 = rect.bottomRightCorner + CGPoint(x: 2, y: -yOff)
+    let brc2 = rect.bottomRightCorner + CGPoint(x: -xOff, y: 2)
+    let brc3 = rect.bottomRightCorner + CGPoint(x: 2, y: 2)
+
+    // blc = bottomLeftCorner
+    let blc1 = rect.bottomLeftCorner + CGPoint(x: -2, y: -yOff)
+    let blc2 = rect.bottomLeftCorner + CGPoint(x: xOff, y: 2)
+    let blc3 = rect.bottomLeftCorner + CGPoint(x: -2, y: 2)
+
+    func contains(_ rect: Rect, _ point: CGPoint) -> Int { rect.contains(point) ? 1 : 0 }
+    let important = 10
+
+    let left = rects.sumOfInt { contains($0, blc1) + contains($0, blc2) + important * contains($0, blc3) }
+    let right = rects.sumOfInt { contains($0, brc1) + contains($0, brc2) + important * contains($0, brc3) }
+    return left < right
+        ? (.bottomLeftCorner, right == 0 ? .bottomRightCorner : nil)
+        : (.bottomRightCorner, left == 0 ? .bottomLeftCorner : nil)
+}
+
 @MainActor
 private func layoutWorkspaces() async throws {
     #if AEROSPACE_EMBEDDED
@@ -172,28 +198,15 @@ private func layoutWorkspaces() async throws {
     }
     let monitors = monitors
     var monitorToOptimalHideCorner: [CGPoint: OptimalHideCorner] = [:]
+    #if AEROSPACE_EMBEDDED
+        var monitorToApartHideCorner: [CGPoint: OptimalHideCorner] = [:]
+    #endif
     for monitor in monitors {
-        let xOff = monitor.width * 0.1
-        let yOff = monitor.height * 0.1
-        // brc = bottomRightCorner
-        let brc1 = monitor.rect.bottomRightCorner + CGPoint(x: 2, y: -yOff)
-        let brc2 = monitor.rect.bottomRightCorner + CGPoint(x: -xOff, y: 2)
-        let brc3 = monitor.rect.bottomRightCorner + CGPoint(x: 2, y: 2)
-
-        // blc = bottomLeftCorner
-        let blc1 = monitor.rect.bottomLeftCorner + CGPoint(x: -2, y: -yOff)
-        let blc2 = monitor.rect.bottomLeftCorner + CGPoint(x: xOff, y: 2)
-        let blc3 = monitor.rect.bottomLeftCorner + CGPoint(x: -2, y: 2)
-
-        func contains(_ monitor: Monitor, _ point: CGPoint) -> Int { monitor.rect.contains(point) ? 1 : 0 }
-        let important = 10
-
-        let corner: OptimalHideCorner =
-            monitors.sumOfInt { contains($0, blc1) + contains($0, blc2) + important * contains($0, blc3) } <
-            monitors.sumOfInt { contains($0, brc1) + contains($0, brc2) + important * contains($0, brc3) }
-            ? .bottomLeftCorner
-            : .bottomRightCorner
-        monitorToOptimalHideCorner[monitor.rect.topLeftCorner] = corner
+        let corners = hideCorners(of: monitor.rect, among: monitors.map(\.rect))
+        monitorToOptimalHideCorner[monitor.rect.topLeftCorner] = corners.optimal
+        #if AEROSPACE_EMBEDDED
+            monitorToApartHideCorner[monitor.rect.topLeftCorner] = corners.apart
+        #endif
     }
 
     // to reduce flicker, first unhide visible workspaces, then hide invisible ones
@@ -202,14 +215,19 @@ private func layoutWorkspaces() async throws {
         workspace.allLeafWindowsRecursive.forEach { ($0 as! MacWindow).unhideFromCorner() } // todo as!
         try await workspace.layoutWorkspace()
     }
+    #if AEROSPACE_EMBEDDED
+        let apart = ParkedApart.ids()
+    #endif
     for workspace in Workspace.all where !workspace.isVisible {
         let corner = monitorToOptimalHideCorner[workspace.workspaceMonitor.rect.topLeftCorner] ?? .bottomRightCorner
         #if AEROSPACE_EMBEDDED
             let sizes = try await workspace.parkedSizes()
+            let apartCorner = monitorToApartHideCorner[workspace.workspaceMonitor.rect.topLeftCorner]
         #endif
         for window in workspace.allLeafWindowsRecursive {
             #if AEROSPACE_EMBEDDED
-                try await (window as! MacWindow).hideInCorner(corner, size: sizes[window.windowId])
+                let windowCorner = apart.contains(window.windowId) ? apartCorner ?? corner : corner
+                try await (window as! MacWindow).hideInCorner(windowCorner, size: sizes[window.windowId])
             #else
                 try await (window as! MacWindow).hideInCorner(corner) // todo as!
             #endif

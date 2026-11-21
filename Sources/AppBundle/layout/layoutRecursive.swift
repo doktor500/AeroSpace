@@ -215,6 +215,21 @@ extension TilingContainer {
     @MainActor
     fileprivate func layoutAccordion(_ point: CGPoint, width: CGFloat, height: CGFloat, virtual: Rect, _ context: LayoutContext) async throws {
         guard let mruIndex: Int = mostRecentChild?.ownIndex else { return }
+        #if AEROSPACE_EMBEDDED
+            // Every window keeps a pleat (`AccordionPleats`).
+            let length = orientation == .h ? width : height
+            let room = AccordionPleats.room(count: children.count, pleat: CGFloat(config.accordionPadding), most: CGFloat(config.accordionMaxPadding))
+            let spans = AccordionPleats.spans(count: children.count, focus: mruIndex, length: length, room: room)
+            for (child, span) in zip(children, spans) {
+                switch orientation {
+                    case .h:
+                        try await child.layoutRecursive(point + CGPoint(x: span.offset, y: 0), width: span.length, height: height, virtual: virtual, context)
+                    case .v:
+                        try await child.layoutRecursive(point + CGPoint(x: 0, y: span.offset), width: width, height: span.length, virtual: virtual, context)
+                }
+            }
+            if context.parked == nil { AccordionStack.keepInOrder(self, focus: mruIndex) }
+        #else
         for (index, child) in children.enumerated() {
             let padding = CGFloat(config.accordionPadding)
             let (lPadding, rPadding): (CGFloat, CGFloat) = switch index {
@@ -244,5 +259,6 @@ extension TilingContainer {
                     )
             }
         }
+        #endif
     }
 }

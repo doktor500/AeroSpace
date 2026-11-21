@@ -45,6 +45,10 @@ struct Config: ConvenienceMutable {
     var autoReloadConfig: Bool = false
     var automaticallyUnhideMacosHiddenApps: Bool = false
     var accordionPadding: Int = 30
+    #if AEROSPACE_EMBEDDED
+        /// The most room on each side of the focused window in an accordion (`AccordionPleats.room`).
+        var accordionMaxPadding: Int = 120
+    #endif
     var enableNormalizationOppositeOrientationForNestedContainers: Bool = true
     var persistentWorkspaces: OrderedSet<String> = []
     var execOnWorkspaceChange: [String] = [] // todo deprecate

@@ -154,6 +154,23 @@ final class MacApp: AbstractApp {
         }
     }
 
+    #if AEROSPACE_EMBEDDED
+        /// Brings the window up without focusing it or its app (`AccordionStack`). A window of an
+        /// app in the background lands just behind the front window of the app in front, which
+        /// stays in front and keeps the focus.
+        ///
+        /// It changes the order of the app's own windows, so the window last focused in it is no
+        /// longer the one it brings up when activated: `nativeFocus` then raises the window it
+        /// is asked for rather than only activating the app. Otherwise ⌥⌘→ from WebStorm to a
+        /// Finder window of an accordion focused the Finder window raised for the pleats.
+        @MainActor func raise(_ windowId: UInt32) async throws {
+            lastNativeFocusedWindowId = nil
+            _ = try await withWindow(windowId, .cancellable) { window, _ in
+                AXUIElementPerformAction(window, kAXRaiseAction as CFString) == .success
+            }
+        }
+    #endif
+
     func setAxFrame(_ windowId: UInt32, _ topLeft: CGPoint?, _ size: CGSize?) {
         setFrameJobs.removeValue(forKey: windowId)?.cancel()
         setFrameJobs[windowId] = withWindowAsync(windowId, .cancellable) { [axApp] window, job in

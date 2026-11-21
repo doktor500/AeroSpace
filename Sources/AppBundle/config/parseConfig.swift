@@ -236,6 +236,13 @@ struct ParseConfigResult {
     var allowReloadConfig: Bool { errors.allSatisfy { !$0.preventConfigReload } }
 }
 
+#if AEROSPACE_EMBEDDED
+    /// Space Cube's own keys, read with upstream's.
+    private let embeddedConfigParser: [String: any ParserProtocol<Config>] = [
+        "accordion-max-padding": Parser(\.accordionMaxPadding, parseInt),
+    ]
+#endif
+
 @MainActor func parseConfig(_ rawToml: String) -> ParseConfigResult {
     var errors = NonCopyable([ConfigParseDiagnostic]())
 
@@ -261,7 +268,11 @@ struct ParseConfigResult {
 
     var c = ConfigParserContext(configVersion: configVersion, errors: errors.consume(), warnings: [ConfigParseDiagnostic]())
 
+    #if AEROSPACE_EMBEDDED
+        var config = rawTable.parseTable(Config(), configParser.merging(embeddedConfigParser) { upstream, _ in upstream }, .emptyRoot, &c)
+    #else
     var config = rawTable.parseTable(Config(), configParser, .emptyRoot, &c)
+    #endif
     config.configVersion = configVersion
 
     if let mapping = rawTable[keyMappingConfigRootKey].flatMap({ parseKeyMapping($0, .rootKey(keyMappingConfigRootKey), &c) }) {
