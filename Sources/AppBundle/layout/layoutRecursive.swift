@@ -216,10 +216,10 @@ extension TilingContainer {
     fileprivate func layoutAccordion(_ point: CGPoint, width: CGFloat, height: CGFloat, virtual: Rect, _ context: LayoutContext) async throws {
         guard let mruIndex: Int = mostRecentChild?.ownIndex else { return }
         #if AEROSPACE_EMBEDDED
-            // Every window keeps a pleat (`AccordionPleats`).
+            // Every window keeps a pleat, and its place whichever is in front (`AccordionPleats`).
             let length = orientation == .h ? width : height
             let room = AccordionPleats.room(count: children.count, pleat: CGFloat(config.accordionPadding), most: CGFloat(config.accordionMaxPadding))
-            let spans = AccordionPleats.spans(count: children.count, focus: mruIndex, length: length, room: room)
+            let spans = AccordionPleats.spans(count: children.count, length: length, room: room)
             for (child, span) in zip(children, spans) {
                 switch orientation {
                     case .h:

@@ -46,7 +46,7 @@ struct Config: ConvenienceMutable {
     var automaticallyUnhideMacosHiddenApps: Bool = false
     var accordionPadding: Int = 30
     #if AEROSPACE_EMBEDDED
-        /// The most room on each side of the focused window in an accordion (`AccordionPleats.room`).
+        /// The most room the pleats of an accordion take in all (`AccordionPleats.room`).
         var accordionMaxPadding: Int = 120
     #endif
     var enableNormalizationOppositeOrientationForNestedContainers: Bool = true

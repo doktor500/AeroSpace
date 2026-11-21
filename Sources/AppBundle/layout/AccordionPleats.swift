@@ -1,17 +1,15 @@
 #if AEROSPACE_EMBEDDED
     import AppKit
 
-    /// Where the windows of an accordion go, as pleats. The focused window lies in front, and
-    /// every other window keeps a pleat on its side of it: the windows before the focused one
-    /// show their leading edges in the room before it, the windows after it their trailing
-    /// edges in the room after it, each pleat a share of that side's room. So every window
-    /// shows, and going one window on slides the next one out of its pleat while the one it
-    /// leaves folds into the other side.
+    /// Where the windows of an accordion go, as pleats. Every window is the same size and lies
+    /// one pleat on from the window before it, so the first reaches the start of the accordion
+    /// and the last its end. The focused window lies in front: the windows before it show
+    /// their leading edges before it, the windows after it their trailing edges after it. So
+    /// every window shows, and a side with one window behind is one pleat wide.
     ///
-    /// Each side that has windows gets the same room, which grows with the number of windows
-    /// (`room`). A side with none has no room: the focused window takes it, so the first or
-    /// last window leaves no desktop bare. Away from the ends the focused window never moves
-    /// or changes size.
+    /// No window moves or changes size when the focus goes to another one: only which lies in
+    /// front changes. They move when a window comes or goes, as the pleats then take more or
+    /// less room (`room`).
     ///
     /// A pleat shows only if the windows on its side are stacked in order, each in front of
     /// the ones farther from the focused window (`raises`).
@@ -22,33 +20,19 @@
             var length: CGFloat
         }
 
-        /// The room on each side of the focused window for `count` windows: as much as makes
-        /// every pleat `pleat` wide with the focused window in the middle, so one pleat's room
-        /// for two or three windows, and more for every window after, up to `most`
-        /// (`accordion-padding` and `accordion-max-padding`). Past `most` the pleats share it.
+        /// The room the pleats of `count` windows take in all: `pleat` for each window but one,
+        /// up to `most` (`accordion-padding` and `accordion-max-padding`). Past `most` the
+        /// pleats share it.
         static func room(count: Int, pleat: CGFloat, most: CGFloat) -> CGFloat {
-            let wanted = pleat * max(1, CGFloat(count - 1) / 2)
-            return max(0, min(most, wanted)).rounded()
+            max(0, min(most, pleat * CGFloat(count - 1))).rounded()
         }
 
-        /// The span of each of `count` windows along `length`, the window at `focus` in front.
-        static func spans(count: Int, focus: Int, length: CGFloat, room wanted: CGFloat) -> [Span] {
+        /// The span of each of `count` windows along `length`, their pleats taking `room`.
+        static func spans(count: Int, length: CGFloat, room wanted: CGFloat) -> [Span] {
             guard count > 1 else { return [Span(offset: 0, length: length)] }
             let room = max(0, min(wanted, (length / 4).rounded(.down)))
-            let before = focus, after = count - 1 - focus
-            let roomBefore = before > 0 ? room : 0, roomAfter = after > 0 ? room : 0
-            // The windows behind keep one size wherever the focus goes, so only the window that
-            // comes to or leaves an end changes size. With two windows nothing changes at all.
-            let behind = count == 2 ? length - room : length - 2 * room
             return (0 ..< count).map { index in
-                if index < focus {
-                    return Span(offset: (room * CGFloat(index) / CGFloat(before)).rounded(), length: behind)
-                } else if index > focus {
-                    let end = length - room * CGFloat(count - 1 - index) / CGFloat(after)
-                    return Span(offset: (end - behind).rounded(), length: behind)
-                } else {
-                    return Span(offset: roomBefore, length: length - roomBefore - roomAfter)
-                }
+                Span(offset: (room * CGFloat(index) / CGFloat(count - 1)).rounded(), length: length - room)
             }
         }
 
@@ -60,7 +44,10 @@
         /// Stepping one window at a time keeps the order: the focused window was in front and
         /// becomes the nearest on its side. A jump (a click on a far pleat, ⌘-Tab) does not:
         /// the windows passed over are raised from the farthest in, and the focused one last,
-        /// back in front of them. Empty when all is in order.
+        /// back in front of them. The farthest window with a nearer one behind it stays where
+        /// it is: with the nearer ones up it lies behind them. So every window in the list is
+        /// behind one it goes over, and its raise shows on screen (`liesInFront`). Empty when
+        /// all is in order.
         static func raises(children: [[UInt32]], focus: Int, frontToBack: [UInt32]) -> [UInt32] {
             guard children.indices.contains(focus) else { return [] }
             var rank: [UInt32: Int] = [:]
@@ -68,17 +55,44 @@
             var result: [UInt32] = []
             // Each side, nearest the focused window first.
             for side in [Array(children[..<focus].reversed()), Array(children[(focus + 1)...])] where side.count > 1 {
-                // The farthest window in front of one nearer: it and every one nearer go up.
+                // The farthest window in front of one nearer: every one nearer goes up.
                 var farthest: Int?
                 for nearer in 0 ..< side.count - 1 {
                     guard let nearerBack = side[nearer].compactMap({ rank[$0] }).max(),
                           let fartherFront = side[nearer + 1].compactMap({ rank[$0] }).min() else { continue }
                     if nearerBack > fartherFront { farthest = nearer + 1 }
                 }
-                if let farthest { result += side[...farthest].reversed().flatMap(\.self) }
+                if let farthest { result += side[..<farthest].reversed().flatMap(\.self) }
             }
             if !result.isEmpty { result += children[focus] }
             return result
+        }
+    }
+
+    extension AccordionPleats {
+        /// Whether the screen has a window of the child at `focus` in front of every other
+        /// window of the accordion. `frontToBack` as in `raises`. True with none of them on
+        /// screen.
+        static func focusedIsInFront(children: [[UInt32]], focus: Int, frontToBack: [UInt32]) -> Bool {
+            guard children.indices.contains(focus) else { return true }
+            let all = Set(children.joined())
+            guard let front = frontToBack.first(where: all.contains) else { return true }
+            return children[focus].contains(front)
+        }
+
+        /// The windows the window `id` goes over when raised: the ones farther from the focused
+        /// window on its side, and for a window of the child at `focus` all the others.
+        static func farther(than id: UInt32, children: [[UInt32]], focus: Int) -> [UInt32] {
+            guard let index = children.firstIndex(where: { $0.contains(id) }) else { return [] }
+            if index == focus { return children.enumerated().filter { $0.offset != focus }.flatMap(\.element) }
+            return (index < focus ? children[..<index] : children[(index + 1)...]).flatMap(\.self)
+        }
+
+        /// Whether the screen has the window `id` in front of each of `others`. Windows not on
+        /// screen are left out.
+        static func liesInFront(_ id: UInt32, of others: [UInt32], frontToBack: [UInt32]) -> Bool {
+            guard let rank = frontToBack.firstIndex(of: id) else { return true }
+            return others.allSatisfy { other in frontToBack.firstIndex(of: other).map { rank < $0 } ?? true }
         }
     }
 
@@ -113,15 +127,38 @@
             let before = underWay
             underWay = Task { @MainActor in
                 await before?.value
-                let raises = AccordionPleats.raises(children: children, focus: focus, frontToBack: windowsFrontToBack())
-                guard let front = raises.last, let frontWindow = MacWindow.allWindowsMap[front] else { return }
-                if WindowMotion.logging { WindowMotion.log("accordion: raising \(raises.count) window(s) to keep the pleats in order") }
-                for id in raises {
-                    guard let window = MacWindow.allWindowsMap[id] else { continue }
-                    try? await window.macApp.raise(id)
-                    // A window of the front window's app goes in front of it. That goes back in
-                    // front at once, so the next window raised lands behind it as the others do.
-                    if id != front, window.macApp.pid == frontWindow.macApp.pid { try? await frontWindow.macApp.raise(front) }
+                // A focus the engine asked for lands a moment after the layout. A window raised
+                // before it lands goes behind the window the focus leaves, which then stays in
+                // front of the nearer ones on its side. So the raises wait for the focused
+                // window to come in front, and make way for a later look at the same accordion.
+                var order = windowsFrontToBack()
+                let patience = ContinuousClock.now + .milliseconds(400)
+                while !AccordionPleats.focusedIsInFront(children: children, focus: focus, frontToBack: order), ContinuousClock.now < patience {
+                    try? await Task.sleep(for: .milliseconds(20))
+                    guard lookedAt[key] == signature else { return }
+                    order = windowsFrontToBack()
+                }
+                // A second time for a window whose raise did not show in time.
+                for _ in 0 ..< 2 {
+                    let raises = AccordionPleats.raises(children: children, focus: focus, frontToBack: order)
+                    guard let front = raises.last, let frontWindow = MacWindow.allWindowsMap[front] else { return }
+                    if WindowMotion.logging { WindowMotion.log("accordion: raising \(raises.count) window(s) to keep the pleats in order") }
+                    for id in raises {
+                        guard lookedAt[key] == signature else { return }
+                        guard let window = MacWindow.allWindowsMap[id] else { continue }
+                        try? await window.macApp.raise(id)
+                        // A window of the front window's app goes in front of it. That goes back in
+                        // front at once, so the next window raised lands behind it as the others do.
+                        if id != front, window.macApp.pid == frontWindow.macApp.pid { try? await frontWindow.macApp.raise(front) }
+                        // Some apps bring the window up a moment after they answer. The next one
+                        // goes up once this one shows, or this one would land in front of it.
+                        let under = AccordionPleats.farther(than: id, children: children, focus: focus)
+                        let patience = ContinuousClock.now + .milliseconds(250)
+                        while !AccordionPleats.liesInFront(id, of: under, frontToBack: windowsFrontToBack()), ContinuousClock.now < patience {
+                            try? await Task.sleep(for: .milliseconds(10))
+                        }
+                    }
+                    order = windowsFrontToBack()
                 }
             }
         }
