@@ -217,17 +217,19 @@ private func layoutWorkspaces() async throws {
     }
     #if AEROSPACE_EMBEDDED
         let apart = ParkedApart.ids()
+        let tops = ParkingHeight.tops(for: Workspace.all.filter { !$0.isVisible })
     #endif
     for workspace in Workspace.all where !workspace.isVisible {
         let corner = monitorToOptimalHideCorner[workspace.workspaceMonitor.rect.topLeftCorner] ?? .bottomRightCorner
         #if AEROSPACE_EMBEDDED
             let sizes = try await workspace.parkedSizes()
             let apartCorner = monitorToApartHideCorner[workspace.workspaceMonitor.rect.topLeftCorner]
+            let top = tops[workspace.workspaceMonitor.rect.topLeftCorner]
         #endif
         for window in workspace.allLeafWindowsRecursive {
             #if AEROSPACE_EMBEDDED
                 let windowCorner = apart.contains(window.windowId) ? apartCorner ?? corner : corner
-                try await (window as! MacWindow).hideInCorner(windowCorner, size: sizes[window.windowId])
+                try await (window as! MacWindow).hideInCorner(windowCorner, size: sizes[window.windowId], top: top)
             #else
                 try await (window as! MacWindow).hideInCorner(corner) // todo as!
             #endif

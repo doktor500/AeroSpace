@@ -136,7 +136,7 @@ final class MacWindow: Window {
 
     // todo it's part of the window layout and should be moved to layoutRecursive.swift
     @MainActor
-    func hideInCorner(_ corner: OptimalHideCorner, size wanted: CGSize? = nil) async throws {
+    func hideInCorner(_ corner: OptimalHideCorner, size wanted: CGSize? = nil, top: CGFloat? = nil) async throws {
         guard let nodeMonitor else { return }
         #if AEROSPACE_EMBEDDED
             // The size the window has on its workspace, when it does not have it yet. Checked on
@@ -176,7 +176,7 @@ final class MacWindow: Window {
                 }
             }
         }
-        let p: CGPoint
+        var p: CGPoint
         switch corner {
             case .bottomLeftCorner:
                 let s: CGSize? = if let size { size } else { try await getAxSize(.cancellable) }
@@ -191,6 +191,11 @@ final class MacWindow: Window {
                 let onePixelOffset = macApp.appId == .zoom ? .zero : CGPoint(x: 1, y: 1)
                 p = nodeMonitor.visibleRect.bottomRightCorner - onePixelOffset
         }
+        #if AEROSPACE_EMBEDDED
+            // As high as the window its app holds highest, so none parked hides another (see
+            // `ParkingHeight`). Not Zoom's, parked off the screen altogether.
+            if let top, macApp.appId != .zoom { p.y = min(p.y, top) }
+        #endif
         setAxFrame(p, size)
     }
 
