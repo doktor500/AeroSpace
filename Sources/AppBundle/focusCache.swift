@@ -7,6 +7,14 @@
     if nativeFocused?.parent is MacosPopupWindowsContainer {
         return
     }
+    #if AEROSPACE_EMBEDDED
+        // Followed once Space Cube covers the switch, on a refresh after (see `FocusHold`).
+        if let nativeFocused, nativeFocused.windowId != lastKnownNativeFocusedWindowId,
+           nativeFocused.nodeWorkspace != focus.workspace, FocusHold.holds()
+        {
+            return
+        }
+    #endif
     if nativeFocused?.windowId != lastKnownNativeFocusedWindowId {
         _ = nativeFocused?.focusWindow()
         lastKnownNativeFocusedWindowId = nativeFocused?.windowId
