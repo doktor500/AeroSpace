@@ -38,6 +38,10 @@ struct FrozenWorkspace: Sendable, Codable, Equatable {
 }
 
 @MainActor func cacheClosedWindowIfNeeded() {
+    #if AEROSPACE_EMBEDDED
+        // The world an earlier engine saved stays until its windows are all found again.
+        if savedWorldStays(through: "a window closing") { return }
+    #endif
     let allWs = Workspace.all
     let allWindowIds = allWs.flatMap { collectAllWindowIdsRecursive($0) }.toSet()
     if allWindowIds.isSubset(of: closedWindowsCache.windowIds) {
@@ -50,8 +54,13 @@ struct FrozenWorkspace: Sendable, Codable, Equatable {
     )
 }
 
+/// Whether the cache has this window: detected again, it goes back where the cache has it.
+@MainActor func closedWindowsCacheHas(_ windowId: UInt32) -> Bool {
+    closedWindowsCache.windowIds.contains(windowId)
+}
+
 @MainActor func restoreClosedWindowsCacheIfNeeded(newlyDetectedWindow: Window) async throws -> Bool {
-    if !closedWindowsCache.windowIds.contains(newlyDetectedWindow.windowId) {
+    if !closedWindowsCacheHas(newlyDetectedWindow.windowId) {
         return false
     }
     let monitors = monitors
@@ -122,6 +131,11 @@ private func restoreTreeRecursive(frozenContainer: FrozenContainer, parent: NonL
 // That's why we have to reset the cache every time layout changes. The layout can only be changed by running commands
 // and with mouse manipulations
 @MainActor func resetClosedWindowsCache() {
+    #if AEROSPACE_EMBEDDED
+        // The world an earlier engine saved stays until its windows are all found again: the
+        // ones still to come would have nowhere to go back to (see `SavedWorldRestore`).
+        if savedWorldStays(through: "a change to the layout") { return }
+    #endif
     closedWindowsCache = FrozenWorld(workspaces: [], monitors: [], windowIds: [])
 }
 

@@ -139,6 +139,9 @@ private func refresh() async throws {
             try await MacWindow.getOrRegister(windowId: windowId, macApp: app)
         }
     }
+    #if AEROSPACE_EMBEDDED
+        try await putBackSavedWindowsFound()
+    #endif
 
     // Garbage collect workspaces after apps, because workspaces contain apps.
     Workspace.garbageCollectUnusedWorkspaces()

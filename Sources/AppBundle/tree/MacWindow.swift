@@ -48,7 +48,11 @@ final class MacWindow: Window {
         #endif
 
         try await debugWindowsIfRecording(window, .cancellable)
-        if try await !restoreClosedWindowsCacheIfNeeded(newlyDetectedWindow: window) {
+        let restored = try await restoreClosedWindowsCacheIfNeeded(newlyDetectedWindow: window)
+        #if AEROSPACE_EMBEDDED
+            savedWindowFound(windowId)
+        #endif
+        if !restored {
             await tryOnWindowDetected(window)
         }
         return window

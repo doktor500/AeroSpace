@@ -53,8 +53,10 @@ extension Orientation: Codable {
         /// Whether to write this world over the one on disk. Not while the screen is locked:
         /// windows drop out of the workspaces then. Not without a window on any workspace either:
         /// restoring it would put nothing back, and it would replace a world that could.
-        func isWorthSaving(screenIsLocked: Bool) -> Bool {
-            !screenIsLocked && !world.windowIds.isEmpty
+        /// Nor while a saved world is being restored (`restoring`): the world as the engine has
+        /// it so far lacks the windows still to be found, and would replace the one they are in.
+        func isWorthSaving(screenIsLocked: Bool, restoring: Bool = false) -> Bool {
+            !screenIsLocked && !restoring && !world.windowIds.isEmpty
         }
 
         /// The saved world with only the windows `isAlive` keeps, or nil when none are left.
@@ -122,6 +124,109 @@ extension Orientation: Codable {
         }
     }
 
+    // MARK: While windows of the saved world are still to be found
+
+    /// The world an earlier engine saved, while this one has not found every window of it yet.
+    ///
+    /// The windows go back as each is detected, out of the closed windows cache (see
+    /// `loadSavedWorld`), and whatever changes the layout empties that cache. With the left
+    /// mouse button down as the engine started, it found the focused window alone (new windows
+    /// wait for the button to come up), took its own first move of that window for a drag, and
+    /// emptied the cache: every window found after that stayed on the workspace in focus, 13 of
+    /// 14, and that world was written over the saved one (28 Nov). A command that changes the
+    /// layout, sent as the engine started, did the same, and so would a window that is not of
+    /// the saved world closing just then.
+    ///
+    /// So until every window of the saved world is found again, has gone, or `patience` is
+    /// over, the cache keeps that world and nothing is written over it on disk.
+    struct SavedWorldRestore: Equatable {
+        /// How long the windows are waited for: an app may be slow to answer, and a mouse
+        /// button held down keeps new windows from being found.
+        static let patience: TimeInterval = 15
+
+        let world: FrozenWorld
+        /// The windows of `world` not found yet.
+        private(set) var awaited: Set<UInt32>
+        private let until: TimeInterval
+
+        init(_ world: FrozenWorld, now: TimeInterval) {
+            self.world = world
+            awaited = world.windowIds
+            until = now + Self.patience
+        }
+
+        /// The engine has this window again, back where the world has it.
+        mutating func found(_ id: UInt32) {
+            awaited.remove(id)
+        }
+
+        /// Of the windows awaited, only those in `open` are there to find: one closed while no
+        /// engine ran never comes.
+        mutating func keep(only open: Set<UInt32>) {
+            awaited.formIntersection(open)
+        }
+
+        func isOver(now: TimeInterval) -> Bool {
+            awaited.isEmpty || now >= until
+        }
+    }
+
+    @MainActor private var savedWorldRestore: SavedWorldRestore? = nil
+    /// Whether the log already says the saved world was kept through a change (see `savedWorldStays`).
+    @MainActor private var saidSavedWorldStays = false
+
+    /// Puts `world`, saved by an earlier engine, back as its windows are detected again, and
+    /// keeps it until they all are (see `SavedWorldRestore`).
+    @MainActor func restoreSavedWorld(_ world: FrozenWorld, now: TimeInterval = CACurrentMediaTime()) {
+        loadClosedWindowsCache(world)
+        savedWorldRestore = SavedWorldRestore(world, now: now)
+        saidSavedWorldStays = false
+    }
+
+    /// The windows of the saved world still to be found, none once it is restored or given up.
+    @MainActor func savedWindowsAwaited(now: TimeInterval = CACurrentMediaTime()) -> Set<UInt32> {
+        guard var restore = savedWorldRestore else { return [] }
+        // The window server knows which are still open. Not asked in tests, whose windows it
+        // does not have.
+        if !isUnitTest { restore.keep(only: Set(WindowMotion.framesOnScreen(of: Array(restore.awaited)).keys)) }
+        if restore.isOver(now: now), !restore.awaited.isEmpty, !isUnitTest {
+            eprint("Gave up on \(restore.awaited.count) windows of the saved window layout that were not found")
+        }
+        savedWorldRestore = restore.isOver(now: now) ? nil : restore
+        return savedWorldRestore?.awaited ?? []
+    }
+
+    /// Whether a saved world is still being restored: the world on disk stays as it is meanwhile.
+    @MainActor var isRestoringSavedWorld: Bool { !savedWindowsAwaited().isEmpty }
+
+    /// Whether the saved world stays in the cache through `what`, which would have the cache
+    /// forget it: while windows of it are still to be found. The log says so the first time.
+    @MainActor func savedWorldStays(through what: String) -> Bool {
+        let awaited = savedWindowsAwaited()
+        guard !awaited.isEmpty else { return false }
+        if !saidSavedWorldStays, !isUnitTest {
+            saidSavedWorldStays = true
+            eprint("Kept the saved window layout through \(what): \(awaited.count) of its windows are still to be found")
+        }
+        return true
+    }
+
+    /// The engine has detected this window and put it back where the saved world has it.
+    @MainActor func savedWindowFound(_ id: UInt32) {
+        savedWorldRestore?.found(id)
+    }
+
+    /// Puts back the windows of the saved world the engine has detected but not put back: the
+    /// pass that found one was cut short before it got there, and no pass looks at a window
+    /// it already knows.
+    @MainActor func putBackSavedWindowsFound() async throws {
+        for id in savedWindowsAwaited() {
+            guard let window = MacWindow.allWindowsMap[id] else { continue }
+            _ = try await restoreClosedWindowsCacheIfNeeded(newlyDetectedWindow: window)
+            savedWindowFound(id)
+        }
+    }
+
     // MARK: On disk
 
     private let savedWorldUrl = FileManager.default.homeDirectoryForCurrentUser
@@ -149,7 +254,7 @@ extension Orientation: Codable {
             cornerParkings: Dictionary(windows.compactMap { w in w.cornerParking.map { (w.windowId, $0) } }, uniquingKeysWith: { a, _ in a }),
             leastSizes: Dictionary(windows.filter { $0.leastSize != .zero }.map { ($0.windowId, $0.leastSize) }, uniquingKeysWith: { a, _ in a }),
         )
-        if saved == lastSavedWorld || !saved.isWorthSaving(screenIsLocked: screenIsLocked()) { return }
+        if saved == lastSavedWorld || !saved.isWorthSaving(screenIsLocked: screenIsLocked(), restoring: isRestoringSavedWorld) { return }
         do {
             let encoder = JSONEncoder()
             encoder.outputFormatting = .sortedKeys
@@ -178,7 +283,7 @@ extension Orientation: Codable {
             eprint("No window in the saved window layout is still open; nothing to restore")
             return nil
         }
-        loadClosedWindowsCache(alive.world)
+        restoreSavedWorld(alive.world)
         pendingCornerParkings = [:]
         for (id, parking) in alive.cornerParkings {
             if let pid = alive.owners[id] { pendingCornerParkings[id] = (pid, parking) }

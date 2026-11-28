@@ -4,7 +4,18 @@
 
     @MainActor
     final class SavedWorldTest: XCTestCase {
-        override func setUp() async throws { setUpWorkspacesForTests() }
+        override func setUp() async throws {
+            setUpWorkspacesForTests()
+            forgetSavedWorld()
+        }
+
+        override func tearDown() async throws { forgetSavedWorld() }
+
+        /// No saved world is being restored, and none is remembered.
+        private func forgetSavedWorld() {
+            _ = savedWindowsAwaited(now: .infinity)
+            resetClosedWindowsCache()
+        }
 
         /// Workspace `a`: window 1 and a container of 2 and 3. Workspace `b`: window 4 floating.
         private func savedWorld() -> SavedWorld {
@@ -81,6 +92,89 @@
             var saved = savedWorld()
             saved.world = FrozenWorld(workspaces: saved.world.workspaces, monitors: [], windowIds: [])
             XCTAssertFalse(saved.isWorthSaving(screenIsLocked: false))
+        }
+
+        // MARK: While windows of the saved world are still to be found
+
+        func testASavedWorldIsBeingRestoredUntilEveryWindowOfItIsFound() {
+            var restore = SavedWorldRestore(savedWorld().world, now: 100)
+
+            for id: UInt32 in [1, 2, 3] { restore.found(id) }
+            XCTAssertFalse(restore.isOver(now: 101))
+
+            restore.found(4)
+            XCTAssertTrue(restore.isOver(now: 101))
+        }
+
+        /// A window closed while no engine ran never comes: the rest are not held up for it.
+        func testAWindowThatIsGoneIsNotWaitedFor() {
+            var restore = SavedWorldRestore(savedWorld().world, now: 100)
+            for id: UInt32 in [1, 2, 3] { restore.found(id) }
+
+            restore.keep(only: [1, 2, 3])
+
+            XCTAssertTrue(restore.isOver(now: 101))
+        }
+
+        /// A window the window server still has but no app shows any more would be waited for
+        /// for ever, and the world never written again.
+        func testWindowsAreWaitedForNoLongerThanAWhile() {
+            let restore = SavedWorldRestore(savedWorld().world, now: 100)
+
+            XCTAssertFalse(restore.isOver(now: 100 + SavedWorldRestore.patience - 1))
+            XCTAssertTrue(restore.isOver(now: 100 + SavedWorldRestore.patience))
+        }
+
+        /// The left mouse button was down as the engine started: it had found the focused window
+        /// alone, took its own first move of it for a drag, and forgot the saved world. Every
+        /// window found once the button came up stayed on the workspace in focus (28 Nov).
+        func testALayoutChangeWhileWindowsAreAwaitedKeepsTheSavedWorld() {
+            restoreSavedWorld(savedWorld().world)
+            for id: UInt32 in [1, 2, 4] { savedWindowFound(id) }
+
+            resetClosedWindowsCache()  // what a drag or a command that changes the layout does
+
+            XCTAssertTrue(closedWindowsCacheHas(3))
+        }
+
+        /// A window that is not of the saved world (a popup) closing made the engine remember
+        /// the world as it was then, without the windows still to be found, in place of the
+        /// saved one.
+        func testAWindowClosingWhileOthersAreAwaitedKeepsTheSavedWorld() throws {
+            let world = savedWorld().world
+            // Window 3 is not found yet, and a popup the saved world knows nothing of is open.
+            try XCTUnwrap(Window.get(byId: 3)).unbindFromParent()
+            TestWindow.new(id: 9, parent: Workspace.get(byName: "a").rootTilingContainer)
+            restoreSavedWorld(world)
+            for id: UInt32 in [1, 2, 4] { savedWindowFound(id) }
+
+            cacheClosedWindowIfNeeded()  // as the popup closes
+
+            XCTAssertTrue(closedWindowsCacheHas(3))
+        }
+
+        func testOnceEveryWindowIsFoundALayoutChangeIsRememberedAgain() {
+            restoreSavedWorld(savedWorld().world)
+            for id: UInt32 in [1, 2, 3, 4] { savedWindowFound(id) }
+
+            resetClosedWindowsCache()
+
+            XCTAssertFalse(closedWindowsCacheHas(3))
+        }
+
+        func testWindowsStillAwaitedAreTheOnesNotFoundYet() {
+            restoreSavedWorld(savedWorld().world, now: 100)
+            savedWindowFound(2)
+
+            XCTAssertEqual(savedWindowsAwaited(now: 101), [1, 3, 4])
+            XCTAssertEqual(savedWindowsAwaited(now: 100 + SavedWorldRestore.patience), [])
+        }
+
+        /// Written then, the world as the engine has it so far would replace the one it restores
+        /// from: the windows not found yet would be lost for the next engine too.
+        func testNotWorthSavingWhileASavedWorldIsBeingRestored() {
+            XCTAssertFalse(savedWorld().isWorthSaving(screenIsLocked: false, restoring: true))
+            XCTAssertTrue(savedWorld().isWorthSaving(screenIsLocked: false, restoring: false))
         }
     }
 
