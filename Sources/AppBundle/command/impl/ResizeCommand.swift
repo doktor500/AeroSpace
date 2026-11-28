@@ -44,6 +44,15 @@ struct ResizeCommand: Command {
             case .subtract(let unit): -CGFloat(unit)
         }
 
+        #if AEROSPACE_EMBEDDED
+            // Windows that cannot be as small as their tiles (`LeastSizes`) are resized from
+            // what is on screen, so the weights never run on where no window can follow.
+            if let workspace = parent.nodeWorkspace,
+               parent.resizeKeepingLeastSizes(node, by: diff, gaps: ResolvedGaps(gaps: config.gaps, monitor: workspace.workspaceMonitor))
+            {
+                return .succ
+            }
+        #endif
         guard let childDiff = diff.div(parent.children.count - 1) else { return .fail }
         parent.children.lazy
             .filter { $0 != node }

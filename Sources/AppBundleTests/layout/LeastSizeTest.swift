@@ -168,6 +168,59 @@
             XCTAssertEqual(sizes[3]?.height ?? 0, height * 0.25, accuracy: 6)
         }
 
+        // MARK: Resizing
+
+        func testAResizeStopsWhereTheWindowBesideCannotGoNarrower() async throws {
+            let workspace = Workspace.get(byName: "a")
+            let root = workspace.rootTilingContainer
+            let grown = TestWindow.new(id: 1, parent: root)
+            let beside = TestWindow.new(id: 2, parent: root)
+            let width = workspace.workspaceMonitor.visibleRectPaddedByOuterGaps.width
+            beside.leastSize = CGSize(width: width * 0.4, height: 0)
+            _ = try await workspace.parkedSizes()
+            _ = grown.focusWindow()
+
+            // Asked for far more than the window beside lets it have.
+            await parseCommand("resize width +\(Int(width * 0.4))").cmdOrDie.run(.defaultEnv, .emptyStdin)
+            await parseCommand("resize width +\(Int(width * 0.4))").cmdOrDie.run(.defaultEnv, .emptyStdin)
+
+            XCTAssertEqual(grown.getWeight(.h), width * 0.6, accuracy: 6)
+            XCTAssertEqual(beside.getWeight(.h), width * 0.4, accuracy: 6)
+        }
+
+        func testAResizeBackMovesAtOnceAfterOneThatWentNoFurther() async throws {
+            let workspace = Workspace.get(byName: "a")
+            let root = workspace.rootTilingContainer
+            let grown = TestWindow.new(id: 1, parent: root)
+            let beside = TestWindow.new(id: 2, parent: root)
+            let width = workspace.workspaceMonitor.visibleRectPaddedByOuterGaps.width
+            beside.leastSize = CGSize(width: width * 0.4, height: 0)
+            _ = try await workspace.parkedSizes()
+            _ = grown.focusWindow()
+            for _ in 0 ..< 10 { await parseCommand("resize width +50").cmdOrDie.run(.defaultEnv, .emptyStdin) }
+            let before = try await workspace.parkedSizes()[1]?.width ?? 0
+
+            await parseCommand("resize width -50").cmdOrDie.run(.defaultEnv, .emptyStdin)
+
+            let after = try await workspace.parkedSizes()[1]?.width ?? 0
+            XCTAssertEqual(before - after, 50, accuracy: 2)
+        }
+
+        func testAWindowIsNotResizedUnderWhatItCanBe() async throws {
+            let workspace = Workspace.get(byName: "a")
+            let root = workspace.rootTilingContainer
+            let shrunk = TestWindow.new(id: 1, parent: root)
+            TestWindow.new(id: 2, parent: root)
+            let width = workspace.workspaceMonitor.visibleRectPaddedByOuterGaps.width
+            shrunk.leastSize = CGSize(width: width * 0.4, height: 0)
+            _ = try await workspace.parkedSizes()
+            _ = shrunk.focusWindow()
+
+            await parseCommand("resize width -\(Int(width * 0.4))").cmdOrDie.run(.defaultEnv, .emptyStdin)
+
+            XCTAssertEqual(shrunk.getWeight(.h), width * 0.4, accuracy: 6)
+        }
+
         func testWindowsThatCannotAllFitGetTheirTilesAsBefore() async throws {
             let workspace = Workspace.get(byName: "a")
             let root = workspace.rootTilingContainer

@@ -175,11 +175,7 @@ extension TilingContainer {
             // (`fittedSizes`): the weights stay.
             for child in children { child.setWeight(orientation, child.getWeight(orientation) + delta) }
             let rawGap = context.resolvedGaps.inner.get(orientation).toDouble()
-            let least = children.enumerated().map { i, child -> CGFloat in
-                let length = child.leastLength(along: orientation, gaps: context.resolvedGaps)
-                return length > 0 ? length + rawGap - (i == 0 ? rawGap / 2 : 0) - (i == lastIndex ? rawGap / 2 : 0) : 0
-            }
-            let sizes = fittedSizes(children.map { $0.getWeight(orientation) }, least: least)
+            let sizes = fittedSizes(children.map { $0.getWeight(orientation) }, least: leastTileLengths(gaps: context.resolvedGaps))
         #endif
         for (i, child) in children.enumerated() {
             #if AEROSPACE_EMBEDDED

@@ -118,6 +118,56 @@ import Common
         }
     }
 
+    extension TilingContainer {
+        /// The least length of each child's tile along the container's orientation, its share
+        /// of the gaps counted as the layout counts it. Zero where nothing is known.
+        @MainActor
+        func leastTileLengths(gaps: ResolvedGaps) -> [CGFloat] {
+            let rawGap = CGFloat(gaps.inner.get(orientation))
+            let lastIndex = children.indices.last
+            return children.enumerated().map { i, child in
+                let length = child.leastLength(along: orientation, gaps: gaps)
+                return length > 0 ? length + rawGap - (i == 0 ? rawGap / 2 : 0) - (i == lastIndex ? rawGap / 2 : 0) : 0
+            }
+        }
+
+        /// Makes `node`'s tile `diff` longer, the others giving it up evenly, as `resize` does,
+        /// but from the tiles as they are on screen and with none going under its least. The
+        /// weights become the tiles as shown: a press that cannot move a window leaves nothing
+        /// behind, so the next press the other way moves it at once. Where the windows cannot
+        /// all fit anyway, it resizes as before.
+        @MainActor
+        func resizeKeepingLeastSizes(_ node: TreeNode, by diff: CGFloat, gaps: ResolvedGaps) -> Bool {
+            guard let index = children.firstIndex(of: node), children.count > 1 else { return false }
+            let least = leastTileLengths(gaps: gaps)
+            let weights = children.map { $0.getWeight(orientation) }
+            guard least.contains(where: { $0 > 0 }), least.reduce(0, +) <= weights.reduce(0, +) else { return false }
+            var sizes = fittedSizes(weights, least: least)
+            if diff < 0 {
+                // Shorter, down to its least: the others share what it gives up.
+                let given = min(-diff, max(sizes[index] - least[index], 0))
+                for i in sizes.indices { sizes[i] += i == index ? -given : given / CGFloat(children.count - 1) }
+            } else {
+                // Longer: the others give it up evenly, each down to its least, those with room
+                // left giving up what those without could not.
+                var wanted = diff
+                while wanted > 0.5 {
+                    let giving = sizes.indices.filter { $0 != index && sizes[$0] - least[$0] > 0.5 }
+                    if giving.isEmpty { break }
+                    let share = wanted / CGFloat(giving.count)
+                    for i in giving {
+                        let given = min(share, sizes[i] - least[i])
+                        sizes[i] -= given
+                        sizes[index] += given
+                        wanted -= given
+                    }
+                }
+            }
+            for (child, size) in zip(children, sizes) { child.setWeight(orientation, size) }
+            return true
+        }
+    }
+
     /// The tiles' lengths with room for each one's `least`: a tile wished shorter than that
     /// gets it, and the others give it up by their shares, none going under its own. `wished`
     /// as they are where all have room, and where there is not room for all.
