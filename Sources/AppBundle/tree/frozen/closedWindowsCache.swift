@@ -91,8 +91,39 @@ struct FrozenWorkspace: Sendable, Codable, Equatable {
             .singleOrNil()?
             .setActiveWorkspace(Workspace.get(byName: monitor.visibleWorkspace))
     }
+    #if AEROSPACE_EMBEDDED
+        keepFocusedWorkspaceOnScreen(rememberedWith: closedWindowsCache.monitors)
+    #endif
     return true
 }
+
+#if AEROSPACE_EMBEDDED
+    /// When the log last said a remembered world had another workspace on screen: every window
+    /// found again puts that world back, and one line tells of them all.
+    @MainActor private var saidFocusedWorkspaceStaysAt: TimeInterval = -.infinity
+
+    /// The workspace in focus stays the one its monitor shows, whichever the world remembered
+    /// had there (`monitors`).
+    ///
+    /// That world is as old as the last window that went while a window was open it did not
+    /// have yet. Going to another workspace changes no layout and leaves it as it is, so it
+    /// can name a workspace left long ago. The screen locked on A with a world remembered on
+    /// workspace 1: unlocked, every window found again put 1 back on screen, while the focus
+    /// stayed on A's window. The keys went to a window out of sight, and going to A did
+    /// nothing, as A was in focus already (5 Dec).
+    @MainActor private func keepFocusedWorkspaceOnScreen(rememberedWith monitors: [FrozenMonitor]) {
+        let focused = focus.workspace
+        if focused.isVisible { return }
+        let monitor = focused.workspaceMonitor
+        guard monitor.setActiveWorkspace(focused) else { return }
+        let now = CACurrentMediaTime()
+        if now - saidFocusedWorkspaceStaysAt > 10, !isUnitTest {
+            saidFocusedWorkspaceStaysAt = now
+            let remembered = monitors.first { $0.topLeftCorner == monitor.rect.topLeftCorner }?.visibleWorkspace ?? "another"
+            eprint("Kept workspace \(focused.name) on screen: the window layout remembered had workspace \(remembered) there")
+        }
+    }
+#endif
 
 @discardableResult
 @MainActor

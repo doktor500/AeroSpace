@@ -61,7 +61,17 @@ private struct FrozenFocus: AeroAny, Equatable, Sendable {
 @MainActor var focus: LiveFocus { _focus.live }
 
 @MainActor func setFocus(to newFocus: LiveFocus) -> Bool {
-    if _focus == newFocus.frozen { return true }
+    if _focus == newFocus.frozen {
+        #if AEROSPACE_EMBEDDED
+            // In focus already, yet its monitor may show another workspace: whatever put it
+            // there (windows found again after the lock screen did, see
+            // `keepFocusedWorkspaceOnScreen`), asking for the focus brings its own back.
+            // Left as it was, no way of going to that workspace did anything (5 Dec).
+            return newFocus.workspace.isVisible || newFocus.workspace.workspaceMonitor.setActiveWorkspace(newFocus.workspace)
+        #else
+            return true
+        #endif
+    }
     let oldFocus = focus
     // Normalize mruWindow when focus away from a workspace
     if oldFocus.workspace != newFocus.workspace {

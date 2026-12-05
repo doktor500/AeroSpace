@@ -27,7 +27,13 @@ struct WorkspaceCommand: Command {
                     return WorkspaceBackAndForthCommand(args: WorkspaceBackAndForthCmdArgs(rawArgs: [])).run(env, io)
                 }
         }
-        if focusedWs.name == workspaceName {
+        #if AEROSPACE_EMBEDDED
+            // Focused, but another workspace is on screen: going there is no no-op (see `setFocus`).
+            let alreadyThere = focusedWs.name == workspaceName && focusedWs.isVisible
+        #else
+            let alreadyThere = focusedWs.name == workspaceName
+        #endif
+        if alreadyThere {
             return switch args.failIfNoop {
                 case true: .fail
                 case false:
