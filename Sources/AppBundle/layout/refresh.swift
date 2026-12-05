@@ -190,7 +190,8 @@ private func layoutWorkspaces() async throws {
     #if AEROSPACE_EMBEDDED
         // The frames wait for the end of the pass, so the windows travel to new places together.
         WindowMotion.begin()
-        defer { WindowMotion.finish() }
+        var collecting = true
+        defer { if collecting { WindowMotion.finish() } }
     #endif
     if !TrayMenuModel.shared.isEnabled {
         for workspace in Workspace.all {
@@ -215,10 +216,22 @@ private func layoutWorkspaces() async throws {
     // to reduce flicker, first unhide visible workspaces, then hide invisible ones
     for monitor in monitors {
         let workspace = monitor.activeWorkspace
+        #if AEROSPACE_EMBEDDED
+            for window in workspace.allLeafWindowsRecursive where window.isHiddenInCorner {
+                WindowMotion.returns(window.windowId)
+            }
+        #endif
         workspace.allLeafWindowsRecursive.forEach { ($0 as! MacWindow).unhideFromCorner() } // todo as!
         try await workspace.layoutWorkspace()
     }
     #if AEROSPACE_EMBEDDED
+        // The windows coming on screen are sent on their way before those leaving it are
+        // parked, as upstream does by setting each frame as it is laid out. Sent at the end of
+        // the pass, they came after every other workspace had been parked, one window at a
+        // time: with no cube to cover the switch, the wallpaper showed in between (on 57% of the
+        // screen for 140 ms going from workspace 0 to A, filmed 30 Nov 2026).
+        collecting = false
+        WindowMotion.finish()
         let apart = ParkedApart.ids()
         let tops = ParkingHeight.tops(for: Workspace.all.filter { !$0.isVisible })
     #endif

@@ -289,6 +289,8 @@
 
         private static var collecting = false
         private static var held: [Held] = []
+        /// The windows of this pass that were parked in a corner and come on screen (`returns`).
+        private static var returning: Set<UInt32> = []
         /// Where each window was last sent: the same frame again is set at once.
         private static var lastTargets: [UInt32: Rect] = [:]
         /// Where each window is on its way to, while its frame is still being read.
@@ -334,7 +336,14 @@
         static func begin() {
             collecting = true
             held = []
+            returning = []
             passBeganAt = CACurrentMediaTime()
+        }
+
+        /// The window was parked in a corner and comes on screen in this pass: it is set at
+        /// once, wherever the layout puts it (see `finish`).
+        static func returns(_ windowId: UInt32) {
+            if collecting { returning.insert(windowId) }
         }
 
         /// Keeps the frame for the end of the pass. False when no pass is collecting: set it now.
@@ -358,8 +367,19 @@
             let now = CACurrentMediaTime()
             smallArrivals = smallArrivals.filter { now - $0.value < popupLifetime }
             var changed: [Held] = []
+            let returned = returning
+            returning = []
             for item in batch {
                 let id = item.windowId
+                if returned.contains(id), motions[id] == nil {
+                    // Back from a corner, with nowhere on screen to travel from: set now, before
+                    // the windows it takes the place of are parked (`layoutWorkspaces`). Sent by
+                    // `start`, as a window whose place the engine did not know yet (the first
+                    // time after it starts, or a layout changed while it was parked), it came
+                    // after them, and the wallpaper showed in between (183 ms, filmed).
+                    set(item)
+                    continue
+                }
                 if let motion = motions[id], motion.to.isClose(to: item.target) { continue }  // on its way there
                 if let pending = pendingTargets[id], pending.isClose(to: item.target) { continue }
                 if motions[id] == nil, let last = lastTargets[id], last.isClose(to: item.target) {
